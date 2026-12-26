@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-// MARK: - iCloud Drive Configuration Sync & JSON Backup Manager
+// MARK: - iCloud Drive Configuration Sync & JSON Backup Manager (Background Coordinated I/O)
 
 @MainActor
 final class CloudSyncManager: ObservableObject {
@@ -16,6 +16,8 @@ final class CloudSyncManager: ObservableObject {
     let cloudDirectory: URL
     let cloudConfigURL: URL
 
+    private let ioQueue = DispatchQueue(label: "com.local.keydeck.icloud.io", qos: .utility)
+
     var isCloudDriveAvailable: Bool {
         FileManager.default.fileExists(atPath: cloudDocsRoot.path)
     }
@@ -27,7 +29,7 @@ final class CloudSyncManager: ObservableObject {
         self.cloudConfigURL = cloudDirectory.appendingPathComponent("config.json")
     }
 
-    // MARK: - Coordinated iCloud Drive Read / Write
+    // MARK: - Coordinated Async iCloud Drive Push
 
     func pushToCloud(_ config: AppConfig) {
         guard isCloudDriveAvailable else {
@@ -35,45 +37,117 @@ final class CloudSyncManager: ObservableObject {
             return
         }
 
-        isSyncing = true
-        defer { isSyncing = false }
+        let dirURL = cloudDirectory
+        let fileURL = cloudConfigURL
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(config) else {
+            statusText = "配置编码失败"
+            return
+        }
 
-        do {
-            try FileManager.default.createDirectory(at: cloudDirectory, withIntermediateDirectories: true)
+        isSyncing = true
+        ioQueue.async {
+            let errMsg = Self.coordinatedWrite(data: data, directory: dirURL, fileURL: fileURL)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.isSyncing = false
+                if let errMsg {
+                    self.statusText = "同步失败：\(errMsg)"
+                } else {
+                    self.lastSyncedAt = Date()
+                    self.statusText = "已同步至 iCloud Drive"
+                }
+            }
+        }
+    }
+
+    /// Bidirectional smart sync executed asynchronously so the UI never freezes or blocks.
+    func syncNow(with store: SettingsStore, preferCloudOnFirstEnable: Bool = false) {
+        guard store.config.iCloudSyncEnabled else {
+            statusText = "未开启"
+            return
+        }
+        guard isCloudDriveAvailable else {
+            statusText = "未检测到 iCloud Drive，请在系统设置中登录 Apple ID 并开启 iCloud 云盘"
+            return
+        }
+
+        var localSnapshot = store.config
+        localSnapshot.configUpdatedAt = store.lastLocalEditDate
+        let localDate = store.lastLocalEditDate
+        let dirURL = cloudDirectory
+        let fileURL = cloudConfigURL
+
+        isSyncing = true
+        ioQueue.async {
+            if let remote = Self.coordinatedRead(fileURL: fileURL) {
+                if preferCloudOnFirstEnable || remote.fileDate.timeIntervalSince(localDate) > 1.5 {
+                    Task { @MainActor [weak self, weak store] in
+                        guard let self = self, let store = store else { return }
+                        var merged = remote.config
+                        merged.iCloudSyncEnabled = true
+                        merged.launchAtLogin = store.config.launchAtLogin
+                        store.applySyncedConfig(merged)
+                        self.isSyncing = false
+                        self.lastSyncedAt = Date()
+                        self.statusText = "已从 iCloud Drive 拉取最新配置"
+                    }
+                    return
+                }
+            }
+
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(config)
+            guard let data = try? encoder.encode(localSnapshot) else {
+                Task { @MainActor [weak self] in
+                    self?.isSyncing = false
+                    self?.statusText = "配置编码失败"
+                }
+                return
+            }
 
+            let errMsg = Self.coordinatedWrite(data: data, directory: dirURL, fileURL: fileURL)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.isSyncing = false
+                if let errMsg {
+                    self.statusText = "同步失败：\(errMsg)"
+                } else {
+                    self.lastSyncedAt = Date()
+                    self.statusText = "已同步至 iCloud Drive"
+                }
+            }
+        }
+    }
+
+    private nonisolated static func coordinatedWrite(data: Data, directory: URL, fileURL: URL) -> String? {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             var coordError: NSError?
             var writeError: Error?
             let coordinator = NSFileCoordinator(filePresenter: nil)
-            coordinator.coordinate(writingItemAt: cloudConfigURL, options: .forReplacing, error: &coordError) { url in
+            coordinator.coordinate(writingItemAt: fileURL, options: .forReplacing, error: &coordError) { url in
                 do {
                     try data.write(to: url, options: .atomic)
                 } catch {
                     writeError = error
                 }
             }
-
             if let err = coordError ?? writeError {
-                statusText = "同步失败：\(err.localizedDescription)"
-            } else {
-                lastSyncedAt = Date()
-                statusText = "已同步至 iCloud Drive"
+                return err.localizedDescription
             }
+            return nil
         } catch {
-            statusText = "同步失败：\(error.localizedDescription)"
+            return error.localizedDescription
         }
     }
 
-    func pullFromCloud() -> (config: AppConfig, fileDate: Date)? {
-        guard isCloudDriveAvailable else { return nil }
-
-        // Ask macOS bird daemon to download if it's an evicted placeholder
-        try? FileManager.default.startDownloadingUbiquitousItem(at: cloudConfigURL)
-
-        guard FileManager.default.fileExists(atPath: cloudConfigURL.path) else {
+    private nonisolated static func coordinatedRead(fileURL: URL) -> (config: AppConfig, fileDate: Date)? {
+        try? FileManager.default.startDownloadingUbiquitousItem(at: fileURL)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return nil
         }
 
@@ -82,7 +156,7 @@ final class CloudSyncManager: ObservableObject {
         var modDate: Date = .distantPast
 
         let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(readingItemAt: cloudConfigURL, options: [], error: &coordError) { url in
+        coordinator.coordinate(readingItemAt: fileURL, options: [], error: &coordError) { url in
             loadedData = try? Data(contentsOf: url)
             if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                let m = attrs[.modificationDate] as? Date {
@@ -96,37 +170,6 @@ final class CloudSyncManager: ObservableObject {
         guard let decoded = try? decoder.decode(AppConfig.self, from: data) else { return nil }
         let effectiveDate = max(decoded.configUpdatedAt, modDate)
         return (decoded, effectiveDate)
-    }
-
-    /// Bidirectional smart sync: pulls newer remote config or pushes newer local config.
-    func syncNow(with store: SettingsStore, preferCloudOnFirstEnable: Bool = false) {
-        guard store.config.iCloudSyncEnabled else {
-            statusText = "未开启"
-            return
-        }
-        guard isCloudDriveAvailable else {
-            statusText = "未检测到 iCloud Drive，请在系统设置中登录 Apple ID 并开启 iCloud 云盘"
-            return
-        }
-
-        isSyncing = true
-        defer { isSyncing = false }
-
-        if let remote = pullFromCloud() {
-            let localDate = store.config.configUpdatedAt
-            if preferCloudOnFirstEnable || remote.fileDate.timeIntervalSince(localDate) > 1.5 {
-                var merged = remote.config
-                merged.iCloudSyncEnabled = true
-                // Keep machine-local launchAtLogin intact
-                merged.launchAtLogin = store.config.launchAtLogin
-                store.applySyncedConfig(merged)
-                lastSyncedAt = Date()
-                statusText = "已从 iCloud Drive 拉取最新配置"
-                return
-            }
-        }
-
-        pushToCloud(store.config)
     }
 
     func revealCloudFolderInFinder() {

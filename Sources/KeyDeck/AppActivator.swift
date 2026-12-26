@@ -243,7 +243,7 @@ enum AppActivator {
         if gotFocused != .success || windowRef == nil {
             _ = AXUIElementCopyAttributeValue(appElement, kAXMainWindowAttribute as CFString, &windowRef)
         }
-        guard let winObj = windowRef else { return false }
+        guard let winObj = windowRef, CFGetTypeID(winObj) == AXUIElementGetTypeID() else { return false }
         let win = winObj as! AXUIElement
 
         let err = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)

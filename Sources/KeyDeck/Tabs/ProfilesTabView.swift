@@ -21,10 +21,20 @@ struct ProfilesTabView: View {
     }
 
     private func bindingForSelectedProfile() -> Binding<AppProfile>? {
-        guard let idx = store.config.profiles.firstIndex(where: { $0.id == effectiveSelectedID }) else {
+        let targetID = effectiveSelectedID
+        guard store.config.profiles.contains(where: { $0.id == targetID }) else {
             return nil
         }
-        return $store.config.profiles[idx]
+        return Binding(
+            get: {
+                store.config.profiles.first(where: { $0.id == targetID }) ?? store.activeProfile
+            },
+            set: { updated in
+                if let idx = store.config.profiles.firstIndex(where: { $0.id == targetID }) {
+                    store.config.profiles[idx] = updated
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -517,6 +527,7 @@ private struct AppRefListEditorCard: View {
                     .padding(14)
             } else {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    let itemID = item.id
                     HStack(spacing: 10) {
                         Text("\(idx + 1)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -530,10 +541,13 @@ private struct AppRefListEditorCard: View {
                             .font(.system(size: 12.5, weight: .medium))
                         Spacer()
                         TextField("自动", text: Binding(
-                            get: { items[idx].customKey ?? "" },
+                            get: {
+                                items.first(where: { $0.id == itemID })?.customKey ?? ""
+                            },
                             set: { newVal in
+                                guard let i = items.firstIndex(where: { $0.id == itemID }) else { return }
                                 let trimmed = newVal.trimmingCharacters(in: .whitespaces).uppercased()
-                                items[idx].customKey = trimmed.isEmpty ? nil : String(trimmed.prefix(2))
+                                items[i].customKey = trimmed.isEmpty ? nil : String(trimmed.prefix(2))
                             }
                         ))
                         .textFieldStyle(.roundedBorder)
@@ -543,8 +557,8 @@ private struct AppRefListEditorCard: View {
                         .help("自定义该应用专属按键（留空按序号自动分配）")
 
                         Button {
-                            guard idx > 0 else { return }
-                            items.swapAt(idx, idx - 1)
+                            guard let i = items.firstIndex(where: { $0.id == itemID }), i > 0 else { return }
+                            items.swapAt(i, i - 1)
                         } label: {
                             Image(systemName: "chevron.up")
                         }
@@ -552,8 +566,8 @@ private struct AppRefListEditorCard: View {
                         .disabled(idx == 0)
 
                         Button {
-                            guard idx + 1 < items.count else { return }
-                            items.swapAt(idx, idx + 1)
+                            guard let i = items.firstIndex(where: { $0.id == itemID }), i + 1 < items.count else { return }
+                            items.swapAt(i, i + 1)
                         } label: {
                             Image(systemName: "chevron.down")
                         }
@@ -561,7 +575,7 @@ private struct AppRefListEditorCard: View {
                         .disabled(idx + 1 >= items.count)
 
                         Button {
-                            items.remove(at: idx)
+                            items.removeAll { $0.id == itemID }
                         } label: {
                             Image(systemName: "trash")
                                 .foregroundStyle(.secondary)

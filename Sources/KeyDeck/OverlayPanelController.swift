@@ -59,17 +59,17 @@ final class OverlayPanelController {
 
     // MARK: - Target Screen Selection
 
-    private func targetScreen() -> NSScreen {
+    private func targetScreen() -> NSScreen? {
         let option = SettingsStore.shared.config.displayScreen
         switch option {
         case .primary:
-            return NSScreen.screens.first ?? NSScreen.main!
+            return NSScreen.screens.first ?? NSScreen.main
         case .active:
             let mouseLoc = NSEvent.mouseLocation
             if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) {
                 return screen
             }
-            return NSScreen.main ?? NSScreen.screens.first!
+            return NSScreen.main ?? NSScreen.screens.first
         }
     }
 
@@ -158,7 +158,7 @@ final class OverlayPanelController {
 
         let store = SettingsStore.shared
         let entries = store.resolveEntries(for: profile)
-        let screen = targetScreen()
+        guard let screen = targetScreen() else { return }
         let visibleFrame = screen.visibleFrame
         let presentation = trigger.presentation
 
@@ -618,7 +618,7 @@ final class OverlayPanelController {
     func showToast(_ message: String) {
         toastHideWorkItem?.cancel()
 
-        let screen = targetScreen()
+        guard let screen = targetScreen() else { return }
         let visibleFrame = screen.visibleFrame
 
         if toastPanel == nil {

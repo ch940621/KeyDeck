@@ -80,7 +80,7 @@ final class SettingsStore: ObservableObject {
         didSet {
             guard !isLoading else { return }
             if !isApplyingCloudSync {
-                config.configUpdatedAt = Date()
+                lastLocalEditDate = Date()
             }
             scheduleSaveConfig()
         }
@@ -106,6 +106,7 @@ final class SettingsStore: ObservableObject {
 
     private var isLoading = false
     private var isApplyingCloudSync = false
+    private(set) var lastLocalEditDate: Date = Date()
     private var saveConfigWorkItem: DispatchWorkItem?
     private var saveUsageWorkItem: DispatchWorkItem?
     private var cloudSyncTimer: Timer?
@@ -115,7 +116,8 @@ final class SettingsStore: ObservableObject {
     private var permissionTimer: Timer?
 
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         self.supportDirectory = appSupport.appendingPathComponent("KeyDeck", isDirectory: true)
         self.configURL = supportDirectory.appendingPathComponent("config.json")
         self.usageURL = supportDirectory.appendingPathComponent("usage.json")
@@ -182,6 +184,7 @@ final class SettingsStore: ObservableObject {
         if let data = try? Data(contentsOf: configURL),
            let loaded = try? decoder.decode(AppConfig.self, from: data) {
             self.config = loaded
+            self.lastLocalEditDate = loaded.configUpdatedAt
         }
 
         if !config.profiles.contains(where: { $0.kind == .dock }) {
@@ -197,7 +200,8 @@ final class SettingsStore: ObservableObject {
         }
         if !config.profiles.contains(where: { $0.id == config.activeProfileID }) {
             config.activeProfileID = config.profiles.first(where: { $0.kind == .switcher })?.id
-                ?? config.profiles.first!.id
+                ?? config.profiles.first?.id
+                ?? AppProfile.defaultSwitcherProfile().id
         }
 
         if let data = try? Data(contentsOf: usageURL),
@@ -217,14 +221,16 @@ final class SettingsStore: ObservableObject {
 
     func saveConfigNow() {
         ensureDirectoryExists()
+        var snapshot = config
+        snapshot.configUpdatedAt = lastLocalEditDate
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(config) {
+        if let data = try? encoder.encode(snapshot) {
             try? data.write(to: configURL, options: .atomic)
         }
-        if config.iCloudSyncEnabled && !isApplyingCloudSync {
-            CloudSyncManager.shared.pushToCloud(config)
+        if snapshot.iCloudSyncEnabled && !isApplyingCloudSync {
+            CloudSyncManager.shared.pushToCloud(snapshot)
         }
     }
 
@@ -232,6 +238,7 @@ final class SettingsStore: ObservableObject {
         isLoading = true
         isApplyingCloudSync = true
         self.config = synced
+        self.lastLocalEditDate = synced.configUpdatedAt
         isApplyingCloudSync = false
         isLoading = false
 
@@ -240,7 +247,7 @@ final class SettingsStore: ObservableObject {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(config) {
+        if let data = try? encoder.encode(synced) {
             try? data.write(to: configURL, options: .atomic)
         }
     }
@@ -369,7 +376,8 @@ final class SettingsStore: ObservableObject {
     var activeProfile: AppProfile {
         config.profiles.first(where: { $0.id == config.activeProfileID })
             ?? config.profiles.first(where: { $0.kind == .switcher })
-            ?? config.profiles.first!
+            ?? config.profiles.first
+            ?? .defaultSwitcherProfile()
     }
 
     func profile(for id: UUID?) -> AppProfile {
@@ -455,11 +463,14 @@ final class SettingsStore: ObservableObject {
 
     func deleteProfile(_ id: UUID) {
         guard let idx = config.profiles.firstIndex(where: { $0.id == id }) else { return }
-        guard config.profiles[idx].kind == .custom else { return }
+        let kind = config.profiles[idx].kind
+        let canDelete = (kind == .custom) || (kind == .hybrid && config.profiles.filter { $0.kind == .hybrid }.count > 1)
+        guard canDelete else { return }
         config.profiles.remove(at: idx)
         if config.activeProfileID == id {
             config.activeProfileID = config.profiles.first(where: { $0.kind == .switcher })?.id
-                ?? config.profiles.first!.id
+                ?? config.profiles.first?.id
+                ?? AppProfile.defaultSwitcherProfile().id
         }
         for i in config.extraTriggers.indices where config.extraTriggers[i].targetProfileID == id {
             config.extraTriggers[i].targetProfileID = nil

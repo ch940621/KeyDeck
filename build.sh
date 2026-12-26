@@ -40,7 +40,29 @@ if [[ ! -f "$ROOT_DIR/assets/AppIcon.icns" ]]; then
 fi
 cp "$ROOT_DIR/assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 
-echo "✍️  Ad-hoc signing $APP_BUNDLE..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+# Pick persistent code-signing identity so macOS TCC Accessibility permissions persist across rebuilds!
+SIGN_IDENTITY="${KEYDECK_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_IDENTITY" ]]; then
+    if security find-identity -p codesigning 2>/dev/null | grep -q '"KeyDeck Local Signing"'; then
+        SIGN_IDENTITY="KeyDeck Local Signing"
+    else
+        DEV_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/{print $2; exit}' || true)"
+        if [[ -n "$DEV_ID" ]]; then
+            SIGN_IDENTITY="$DEV_ID"
+        else
+            SIGN_IDENTITY="-"
+        fi
+    fi
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    echo "✍️  Ad-hoc signing $APP_BUNDLE (no persistent Code Signing cert found)..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    echo "✍️  Signing $APP_BUNDLE with persistent identity: $SIGN_IDENTITY"
+    codesign --force --deep --sign "$SIGN_IDENTITY" \
+        --requirements "=designated => identifier \"com.local.keydeck\" and certificate leaf[subject.CN] = \"$SIGN_IDENTITY\"" \
+        "$APP_BUNDLE"
+fi
 
 echo "✅ Built successfully: $APP_BUNDLE"

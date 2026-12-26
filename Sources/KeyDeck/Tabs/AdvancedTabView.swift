@@ -38,10 +38,10 @@ struct AdvancedTabView: View {
         return v <= 0.05 ? "从不" : String(format: "%.1fs", v)
     }
 
-    private func triggerIndices(for presentation: SwitcherPresentation) -> [Int] {
-        store.config.extraTriggers.indices.filter {
-            store.config.extraTriggers[$0].presentation == presentation
-        }
+    private func triggerIDs(for presentation: SwitcherPresentation) -> [UUID] {
+        store.config.extraTriggers
+            .filter { $0.presentation == presentation }
+            .map(\.id)
     }
 
     var body: some View {
@@ -56,7 +56,7 @@ struct AdvancedTabView: View {
                     footer: "配置任意按住或双击按键以启用切换条；单键支持独立区分左键与右键（例如左 ⌘ 唤出切换条）。",
                     includePrimary: store.config.primaryTrigger.presentation == .bar,
                     primaryBinding: $store.config.primaryTrigger,
-                    extraIndices: triggerIndices(for: .bar),
+                    extraIDs: triggerIDs(for: .bar),
                     extraTriggers: $store.config.extraTriggers,
                     profiles: store.config.profiles,
                     onAdd: {
@@ -83,7 +83,7 @@ struct AdvancedTabView: View {
                     footer: "环形轮盘由独立触发按键管理：未配置或全部关闭时该功能自动停用；启用后按住可向任意扇区轻滑松手直达。",
                     includePrimary: store.config.primaryTrigger.presentation == .ring,
                     primaryBinding: $store.config.primaryTrigger,
-                    extraIndices: triggerIndices(for: .ring),
+                    extraIDs: triggerIDs(for: .ring),
                     extraTriggers: $store.config.extraTriggers,
                     profiles: store.config.profiles,
                     onAdd: {
@@ -260,13 +260,27 @@ private struct TriggerPresentationCard: View {
     let footer: String
     let includePrimary: Bool
     @Binding var primaryBinding: TriggerBinding
-    let extraIndices: [Int]
+    let extraIDs: [UUID]
     @Binding var extraTriggers: [TriggerBinding]
     let profiles: [AppProfile]
     let onAdd: () -> Void
 
     private var hasAnyRow: Bool {
-        includePrimary || !extraIndices.isEmpty
+        includePrimary || !extraIDs.isEmpty
+    }
+
+    private func safeTriggerBinding(id: UUID) -> Binding<TriggerBinding> {
+        Binding(
+            get: {
+                extraTriggers.first(where: { $0.id == id })
+                    ?? TriggerBinding(id: id, mode: .doubleTapToggle, modifiers: [.command], presentation: presentation)
+            },
+            set: { updated in
+                if let idx = extraTriggers.firstIndex(where: { $0.id == id }) {
+                    extraTriggers[idx] = updated
+                }
+            }
+        )
     }
 
     var body: some View {
@@ -309,19 +323,16 @@ private struct TriggerPresentationCard: View {
                         )
                         KDCardDivider()
                     }
-                    ForEach(extraIndices, id: \.self) { idx in
-                        if extraTriggers.indices.contains(idx) {
-                            let idToDelete = extraTriggers[idx].id
-                            TriggerRowEditor(
-                                binding: $extraTriggers[idx],
-                                profiles: profiles,
-                                canDelete: true,
-                                onDelete: {
-                                    extraTriggers.removeAll { $0.id == idToDelete }
-                                }
-                            )
-                            KDCardDivider()
-                        }
+                    ForEach(extraIDs, id: \.self) { triggerID in
+                        TriggerRowEditor(
+                            binding: safeTriggerBinding(id: triggerID),
+                            profiles: profiles,
+                            canDelete: true,
+                            onDelete: {
+                                extraTriggers.removeAll { $0.id == triggerID }
+                            }
+                        )
+                        KDCardDivider()
                     }
                 }
 
