@@ -9,7 +9,7 @@ protocol TriggerEngineDelegate: AnyObject {
     func triggerEngineDidRequestShow(profile: AppProfile, trigger: TriggerBinding, isHoldMode: Bool, silentHUD: Bool)
     func triggerEngineDidRequestHide(switchHoveredIfEnabled: Bool)
     func triggerEngineDidSelectShortcutKey(_ key: String, triggerLabel: String) -> Bool
-    func triggerEngineDidUpdatePendingPrefix(_ prefix: String)
+    func triggerEngineDidUpdatePendingPrefix(_ prefix: String, countdownSeconds: Double)
     func triggerEngineHasShortcutKey(_ key: String) -> Bool
     func triggerEngineHasLongerShortcutPrefix(_ prefix: String) -> Bool
     func triggerEngineDidRequestMoveSelection(delta: Int)
@@ -706,8 +706,11 @@ final class TriggerEngine {
                 pendingDigitPrefix.removeLast()
                 pendingDigitWorkItem?.cancel()
                 pendingDigitWorkItem = nil
-                delegate?.triggerEngineDidUpdatePendingPrefix(pendingDigitPrefix)
-                if !pendingDigitPrefix.isEmpty {
+                let countdown = (store.config.numericDisambiguationMode == .countdown && !pendingDigitPrefix.isEmpty)
+                    ? max(0.30, min(store.config.multiDigitTimeoutMs / 1000.0, 1.8))
+                    : 0.0
+                delegate?.triggerEngineDidUpdatePendingPrefix(pendingDigitPrefix, countdownSeconds: countdown)
+                if !pendingDigitPrefix.isEmpty && countdown > 0 {
                     schedulePendingDigitCommit(triggerLabel: session.binding.fullDisplayString, isHoldMode: session.isHoldMode)
                 }
                 return true
@@ -822,8 +825,17 @@ final class TriggerEngine {
         // Case 2: Candidate is a prefix of longer keys (e.g. "1" when 10..19 exist, or "2" when 20 exists)
         if hasLonger {
             pendingDigitPrefix = candidate
-            delegate?.triggerEngineDidUpdatePendingPrefix(candidate)
-            schedulePendingDigitCommit(triggerLabel: session.binding.fullDisplayString, isHoldMode: session.isHoldMode)
+            let config = SettingsStore.shared.config
+            let countdown: Double = (config.numericDisambiguationMode == .countdown)
+                ? max(0.30, min(config.multiDigitTimeoutMs / 1000.0, 1.8))
+                : 0.0
+            delegate?.triggerEngineDidUpdatePendingPrefix(candidate, countdownSeconds: countdown)
+            if countdown > 0 {
+                schedulePendingDigitCommit(triggerLabel: session.binding.fullDisplayString, isHoldMode: session.isHoldMode)
+            } else {
+                pendingDigitWorkItem?.cancel()
+                pendingDigitWorkItem = nil
+            }
             scheduleAutoHideIfNeeded()
             return true
         }
@@ -851,7 +863,7 @@ final class TriggerEngine {
     @MainActor
     private func schedulePendingDigitCommit(triggerLabel: String, isHoldMode: Bool) {
         pendingDigitWorkItem?.cancel()
-        let timeoutSec = max(0.16, min(SettingsStore.shared.config.multiDigitTimeoutMs / 1000.0, 0.7))
+        let timeoutSec = max(0.30, min(SettingsStore.shared.config.multiDigitTimeoutMs / 1000.0, 1.8))
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             MainActor.assumeIsolated {
@@ -877,7 +889,7 @@ final class TriggerEngine {
         pendingDigitPrefix = ""
         if notifyDelegate && hadPrefix {
             Task { @MainActor [weak self] in
-                self?.delegate?.triggerEngineDidUpdatePendingPrefix("")
+                self?.delegate?.triggerEngineDidUpdatePendingPrefix("", countdownSeconds: 0)
             }
         }
     }

@@ -149,13 +149,28 @@ struct AdvancedTabView: View {
                         step: 20
                     )
                     KDCardDivider()
-                    KDSliderRow(
-                        title: "两位数字等待",
-                        valueText: "\(Int(store.config.multiDigitTimeoutMs)) ms",
-                        value: $store.config.multiDigitTimeoutMs,
-                        range: 180...550,
-                        step: 20
-                    )
+                    KDControlRow(
+                        title: "两位数字确认方式",
+                        subtitle: store.config.numericDisambiguationMode.description
+                    ) {
+                        Picker("", selection: $store.config.numericDisambiguationMode) {
+                            ForEach(NumericDisambiguationMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 150)
+                    }
+                    if store.config.numericDisambiguationMode == .countdown {
+                        KDCardDivider()
+                        KDSliderRow(
+                            title: "两位数字倒计时",
+                            valueText: "\(Int(store.config.multiDigitTimeoutMs)) ms",
+                            value: $store.config.multiDigitTimeoutMs,
+                            range: 300...1500,
+                            step: 50
+                        )
+                    }
                 }
 
                 // 4. Activation Policy

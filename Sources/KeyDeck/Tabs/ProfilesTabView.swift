@@ -148,6 +148,7 @@ struct ProfilesTabView: View {
 
                     if subTab == .general {
                         ProfileGeneralDetailView(
+                            store: store,
                             profile: profileBinding,
                             isDefault: profileBinding.wrappedValue.id == store.config.activeProfileID,
                             onSetDefault: {
@@ -178,6 +179,7 @@ struct ProfilesTabView: View {
 }
 
 private struct ProfileGeneralDetailView: View {
+    @ObservedObject var store: SettingsStore
     @Binding var profile: AppProfile
     let isDefault: Bool
     let onSetDefault: () -> Void
@@ -240,6 +242,24 @@ private struct ProfileGeneralDetailView: View {
                         }
                         .labelsHidden()
                         .frame(width: 245)
+                    }
+
+                    if profile.shortcutLayout == .numericSequence {
+                        KDCardDivider()
+                        KDControlRow(
+                            title: "两位数字确认方式",
+                            subtitle: store.config.numericDisambiguationMode == .countdown
+                                ? "当前倒计时 \(Int(store.config.multiDigitTimeoutMs)) ms，可按空格/松手立即确认单位数"
+                                : "输入首位后持续等待，不会超时误切，按空格/松手确认单位数"
+                        ) {
+                            Picker("", selection: $store.config.numericDisambiguationMode) {
+                                ForEach(NumericDisambiguationMode.allCases) { mode in
+                                    Text(mode.displayName).tag(mode)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 145)
+                        }
                     }
 
                     if profile.shortcutLayout == .customSequence {

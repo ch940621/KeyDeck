@@ -299,9 +299,23 @@ struct AppearanceTabView: View {
                             title: "轮盘尺寸",
                             valueText: "\(Int(store.config.appearance.ringScale * 100))%",
                             value: $store.config.appearance.ringScale,
-                            range: 0.82...1.22,
-                            step: 0.04
+                            range: 0.70...1.50,
+                            step: 0.05
                         )
+                        KDCardDivider()
+                        KDControlRow(
+                            title: "单环容量上限",
+                            subtitle: "应用数量超出上限时自动切换为内 8 + 外环双层排布"
+                        ) {
+                            Picker("", selection: $store.config.appearance.ringSingleMaxCount) {
+                                Text("8 个").tag(8)
+                                Text("10 个").tag(10)
+                                Text("12 个").tag(12)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                            .frame(width: 175)
+                        }
                         KDCardDivider()
                         KDToggleRow(
                             title: "松开触发键切换指向应用",
@@ -395,7 +409,8 @@ private struct LiveRingPreview: View {
     var body: some View {
         let layout = RingGeometry.computeLayout(
             count: entries.count,
-            userScale: CGFloat(appearance.ringScale)
+            userScale: CGFloat(appearance.ringScale),
+            singleRingLimit: appearance.ringSingleMaxCount
         )
         let slots = RingGeometry.slots(for: layout)
         let fitScale = min(1.0, 224.0 / max(1, layout.outerGlassRadius * 2))
@@ -468,8 +483,7 @@ private struct LiveRingPreview: View {
                         appearance: appearance,
                         isSelected: idx == 1,
                         isVisibleContent: true,
-                        pendingPrefix: "",
-                        onTap: {}
+                        pendingPrefix: ""
                     )
                 }
             }

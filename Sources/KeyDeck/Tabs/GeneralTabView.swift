@@ -39,14 +39,16 @@ struct GeneralTabView: View {
 
                         if !store.accessibilityGranted {
                             HStack(spacing: 8) {
-                                Button("授权") {
+                                Button("前往授权") {
                                     store.requestAccessibilityPermission()
-                                }
-                                .buttonStyle(.borderedProminent)
-                                Button("打开设置") {
                                     AppActivator.openAccessibilitySettings()
                                 }
+                                .buttonStyle(.borderedProminent)
+                                Button("在访达中定位") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                                }
                                 .buttonStyle(.bordered)
+                                .help("如列表中已有旧记录导致未生效，请先移除旧条目，再将应用拖入系统设置列表")
                             }
                         } else {
                             Label(store.isEventTapRunning ? "运行中" : "待启动", systemImage: "bolt.circle.fill")

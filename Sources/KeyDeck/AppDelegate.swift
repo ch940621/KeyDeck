@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        setupStandardMainMenu()
 
         engine.delegate = self
 
@@ -62,6 +63,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
         engine.stop()
         store.saveConfigNow()
         store.saveUsageNow()
+    }
+
+    // MARK: - Standard Hidden Main Menu (Enables ⌘W, ⌘Q, ⌘C/⌘V/⌘A in Settings Window)
+
+    private func setupStandardMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "退出 瞬切 KeyDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     // MARK: - Menu Bar Status Item
@@ -290,8 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
         overlay.triggerShortcutKey(key, triggerLabel: triggerLabel)
     }
 
-    func triggerEngineDidUpdatePendingPrefix(_ prefix: String) {
-        overlay.updatePendingPrefix(prefix)
+    func triggerEngineDidUpdatePendingPrefix(_ prefix: String, countdownSeconds: Double) {
+        overlay.updatePendingPrefix(prefix, countdownSeconds: countdownSeconds)
     }
 
     func triggerEngineHasShortcutKey(_ key: String) -> Bool {

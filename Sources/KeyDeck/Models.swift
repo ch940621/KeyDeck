@@ -244,6 +244,31 @@ enum FrontmostAppAction: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Multi-Digit Numeric Disambiguation Mode
+
+enum NumericDisambiguationMode: String, Codable, CaseIterable, Identifiable {
+    case countdown
+    case waitUntilConfirmed
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .countdown: return "倒计时自动确认"
+        case .waitUntilConfirmed: return "持续等待确认"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .countdown:
+            return "按下可能存在两位编号的首位数字（如 1）后，高亮所有候选并开始倒计时；倒计时内继续按第二位直达两位数，按空格/回车或松开修饰键可立即确认单位数。"
+        case .waitUntilConfirmed:
+            return "按下存在两位候选的首位数字后，高亮所有候选并保持等待（不会误超时）；继续按第二位直达两位数，按空格/回车或松开修饰键确认单位数，按 Esc/退格取消。"
+        }
+    }
+}
+
 // MARK: - Display, Bar & Ring Appearance Settings
 
 enum DisplayScreenOption: String, Codable, CaseIterable, Identifiable {
@@ -326,7 +351,8 @@ struct AppearanceSettings: Codable, Equatable {
 
     // 环形轮盘
     var ringAnchor: RingAnchorMode = .cursor
-    var ringScale: Double = 1.0               // 0.82...1.22
+    var ringScale: Double = 1.0               // 0.70...1.50
+    var ringSingleMaxCount: Int = 12          // 8, 10, 12 (exceeding switches to dual concentric rings)
     var ringShowShortcutBadges: Bool = true
     var ringSelectOnRelease: Bool = true
 
@@ -334,7 +360,7 @@ struct AppearanceSettings: Codable, Equatable {
         case badgeSize, badgeHorizontalOffset, badgeVerticalOffset, badgeBorderWidth, badgeOpacity
         case barPosition, barTheme, iconSize, iconSpacing, barOpacity
         case showFrontmostGlow, showHoverAppName, enableSpringAnimation
-        case ringAnchor, ringScale, ringShowShortcutBadges, ringSelectOnRelease
+        case ringAnchor, ringScale, ringSingleMaxCount, ringShowShortcutBadges, ringSelectOnRelease
     }
 
     init() {}
@@ -356,6 +382,7 @@ struct AppearanceSettings: Codable, Equatable {
         enableSpringAnimation = try c.decodeIfPresent(Bool.self, forKey: .enableSpringAnimation) ?? true
         ringAnchor = try c.decodeIfPresent(RingAnchorMode.self, forKey: .ringAnchor) ?? .cursor
         ringScale = try c.decodeIfPresent(Double.self, forKey: .ringScale) ?? 1.0
+        ringSingleMaxCount = try c.decodeIfPresent(Int.self, forKey: .ringSingleMaxCount) ?? 12
         ringShowShortcutBadges = try c.decodeIfPresent(Bool.self, forKey: .ringShowShortcutBadges) ?? true
         ringSelectOnRelease = try c.decodeIfPresent(Bool.self, forKey: .ringSelectOnRelease) ?? true
     }
@@ -535,7 +562,8 @@ struct AppConfig: Codable, Equatable {
     ]
     var doubleTapIntervalMs: Double = 320.0
     var maxTapDurationMs: Double = 280.0
-    var multiDigitTimeoutMs: Double = 300.0
+    var numericDisambiguationMode: NumericDisambiguationMode = .countdown
+    var multiDigitTimeoutMs: Double = 650.0
     var doubleTapPrimaryTogglesPause: Bool = false
 
     // Activation policy
@@ -556,6 +584,42 @@ struct AppConfig: Codable, Equatable {
         .defaultCustomProfile()
     ]
     var activeProfileID: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+
+    enum CodingKeys: String, CodingKey {
+        case showMenuBarIcon, launchAtLogin, showToastFeedback
+        case displayScreen, showDelaySeconds, autoHideSeconds
+        case primaryTrigger, extraTriggers
+        case doubleTapIntervalMs, maxTapDurationMs, numericDisambiguationMode, multiDigitTimeoutMs, doubleTapPrimaryTogglesPause
+        case frontmostAction, switchHoveredOnRelease, allowArrowKeyNavigation
+        case appearance, silentModeApps, profiles, activeProfileID
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppConfig()
+        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? d.showMenuBarIcon
+        launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
+        showToastFeedback = try c.decodeIfPresent(Bool.self, forKey: .showToastFeedback) ?? d.showToastFeedback
+        displayScreen = try c.decodeIfPresent(DisplayScreenOption.self, forKey: .displayScreen) ?? d.displayScreen
+        showDelaySeconds = try c.decodeIfPresent(Double.self, forKey: .showDelaySeconds) ?? d.showDelaySeconds
+        autoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .autoHideSeconds) ?? d.autoHideSeconds
+        primaryTrigger = try c.decodeIfPresent(TriggerBinding.self, forKey: .primaryTrigger) ?? d.primaryTrigger
+        extraTriggers = try c.decodeIfPresent([TriggerBinding].self, forKey: .extraTriggers) ?? d.extraTriggers
+        doubleTapIntervalMs = try c.decodeIfPresent(Double.self, forKey: .doubleTapIntervalMs) ?? d.doubleTapIntervalMs
+        maxTapDurationMs = try c.decodeIfPresent(Double.self, forKey: .maxTapDurationMs) ?? d.maxTapDurationMs
+        numericDisambiguationMode = try c.decodeIfPresent(NumericDisambiguationMode.self, forKey: .numericDisambiguationMode) ?? d.numericDisambiguationMode
+        multiDigitTimeoutMs = try c.decodeIfPresent(Double.self, forKey: .multiDigitTimeoutMs) ?? d.multiDigitTimeoutMs
+        doubleTapPrimaryTogglesPause = try c.decodeIfPresent(Bool.self, forKey: .doubleTapPrimaryTogglesPause) ?? d.doubleTapPrimaryTogglesPause
+        frontmostAction = try c.decodeIfPresent(FrontmostAppAction.self, forKey: .frontmostAction) ?? d.frontmostAction
+        switchHoveredOnRelease = try c.decodeIfPresent(Bool.self, forKey: .switchHoveredOnRelease) ?? d.switchHoveredOnRelease
+        allowArrowKeyNavigation = try c.decodeIfPresent(Bool.self, forKey: .allowArrowKeyNavigation) ?? d.allowArrowKeyNavigation
+        appearance = try c.decodeIfPresent(AppearanceSettings.self, forKey: .appearance) ?? d.appearance
+        silentModeApps = try c.decodeIfPresent([SilentModeApp].self, forKey: .silentModeApps) ?? d.silentModeApps
+        profiles = try c.decodeIfPresent([AppProfile].self, forKey: .profiles) ?? d.profiles
+        activeProfileID = try c.decodeIfPresent(UUID.self, forKey: .activeProfileID) ?? d.activeProfileID
+    }
 }
 
 // MARK: - Runtime Resolved App Entry

@@ -17,8 +17,7 @@ final class OverlayPanelController {
     private var toastHideWorkItem: DispatchWorkItem?
     private var hideOrderOutWorkItem: DispatchWorkItem?
 
-    private var localMouseMonitor: Any?
-    private var globalMouseMonitor: Any?
+    private var ringPointerTimer: Timer?
     private var ringOpenPointer: NSPoint = .zero
     private var ringPointerEngaged: Bool = false
     private var activeRingLayout: RingGeometry.Layout?
@@ -189,7 +188,8 @@ final class OverlayPanelController {
         let p = ensureRingPanel()
         let layout = RingGeometry.computeLayout(
             count: entries.count,
-            userScale: CGFloat(state.appearance.ringScale)
+            userScale: CGFloat(state.appearance.ringScale),
+            singleRingLimit: state.appearance.ringSingleMaxCount
         )
         activeRingLayout = layout
 
@@ -239,34 +239,25 @@ final class OverlayPanelController {
         }
     }
 
-    // MARK: - Radial Pointer Tracking (Fitts's-Law Overshoot + Screen-Edge Safe Deadzone)
+    // MARK: - 60Hz Active-Only Radial Pointer Tracking (Zero Dropped Events Across Non-Activating Panels & Overshoot!)
 
     private func startRingMouseMonitors() {
         stopRingMouseMonitors()
-
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            self?.handleRingPointerMoved()
-            return event
-        }
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.handleRingPointerMoved()
+                self?.sampleRingPointerNow()
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        ringPointerTimer = timer
     }
 
     private func stopRingMouseMonitors() {
-        if let local = localMouseMonitor {
-            NSEvent.removeMonitor(local)
-            localMouseMonitor = nil
-        }
-        if let global = globalMouseMonitor {
-            NSEvent.removeMonitor(global)
-            globalMouseMonitor = nil
-        }
+        ringPointerTimer?.invalidate()
+        ringPointerTimer = nil
     }
 
-    private func handleRingPointerMoved() {
+    private func sampleRingPointerNow() {
         guard activePresentation == .ring,
               let p = ringPanel,
               p.isVisible,
@@ -274,7 +265,7 @@ final class OverlayPanelController {
 
         let screenPt = NSEvent.mouseLocation
 
-        // Edge-clamp safety: ignore tiny sub-4pt jitter right after open so clamped corners never auto-select a random sector!
+        // Edge-clamp safety: wait for >= 4pt real pointer travel before engaging hover so corner spawns never auto-select
         if !ringPointerEngaged {
             let moved = hypot(screenPt.x - ringOpenPointer.x, screenPt.y - ringOpenPointer.y)
             guard moved >= 4.0 else { return }
@@ -300,6 +291,10 @@ final class OverlayPanelController {
     // MARK: - Hide
 
     func hide(switchHoveredIfEnabled: Bool) {
+        // Perform one final synchronous pointer sample right at key release so ultra-fast flicks never lag!
+        if activePresentation == .ring && switchHoveredIfEnabled {
+            sampleRingPointerNow()
+        }
         stopRingMouseMonitors()
 
         if switchHoveredIfEnabled, let entry = state.activeEntry {
@@ -309,6 +304,7 @@ final class OverlayPanelController {
         state.hoveredIndex = nil
         state.selectedIndex = nil
         state.pendingPrefix = ""
+        state.pendingCountdownSeconds = 0.0
 
         guard let p = activePanel, p.isVisible else {
             state.isVisibleContent = false
@@ -337,8 +333,10 @@ final class OverlayPanelController {
 
     // MARK: - Shortcut & Prefix Helpers
 
-    func updatePendingPrefix(_ prefix: String) {
+    func updatePendingPrefix(_ prefix: String, countdownSeconds: Double) {
         state.pendingPrefix = prefix
+        state.pendingCountdownSeconds = countdownSeconds
+        state.pendingPrefixToken = UUID()
     }
 
     func hasShortcutKey(_ key: String) -> Bool {

@@ -49,7 +49,7 @@ struct RingSectorShape: Shape {
     }
 }
 
-// MARK: - Radial Ring App Tile (Unified Aesthetics with Bar + Radial Bloom & Outward Lift)
+// MARK: - Radial Ring App Tile (Pure Visual Layer — Hit-Testing Handled Mathematically by Sector!)
 
 struct RingAppTileView: View {
     let entry: ResolvedAppEntry
@@ -58,7 +58,6 @@ struct RingAppTileView: View {
     let isSelected: Bool
     let isVisibleContent: Bool
     let pendingPrefix: String
-    let onTap: () -> Void
 
     private var isPrefixActive: Bool { !pendingPrefix.isEmpty }
     private var matchesPrefix: Bool {
@@ -78,7 +77,6 @@ struct RingAppTileView: View {
         let rimRadius = rimSize * 0.245
         let badgeSize = max(14, CGFloat(appearance.badgeSize) * scale * 0.94)
 
-        // Radial lift outward on hover/selection; gentle inward bloom on reveal
         let liftDist: CGFloat = (isSelected && appearance.enableSpringAnimation) ? 5.0 : 0.0
         let bloomDist: CGFloat = isVisibleContent ? 0.0 : -16.0
         let totalRadialOffset = liftDist + bloomDist
@@ -156,13 +154,13 @@ struct RingAppTileView: View {
         .scaleEffect(
             !isVisibleContent
                 ? 0.76
-                : (isSelected ? 1.15 : (isExactPrefixMatch ? 1.08 : 1.0))
+                : (isSelected ? 1.15 : (isExactPrefixMatch ? 1.10 : (matchesPrefix ? 1.04 : 1.0)))
         )
         .offset(x: dx, y: dy)
         .opacity(
             !isVisibleContent
                 ? 0.0
-                : (isPrefixActive && !matchesPrefix ? 0.36 : 1.0)
+                : (isPrefixActive && !matchesPrefix ? 0.26 : 1.0)
         )
         .animation(
             appearance.enableSpringAnimation
@@ -179,8 +177,7 @@ struct RingAppTileView: View {
         )
         .animation(.easeOut(duration: 0.12), value: pendingPrefix)
         .position(slot.position)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+        .allowsHitTesting(false)
     }
 }
 
@@ -195,13 +192,14 @@ struct RingHUDView: View {
         let appearance = state.appearance
         let layout = RingGeometry.computeLayout(
             count: state.entries.count,
-            userScale: CGFloat(appearance.ringScale)
+            userScale: CGFloat(appearance.ringScale),
+            singleRingLimit: appearance.ringSingleMaxCount
         )
         let slots = RingGeometry.slots(for: layout)
         let diameter = layout.outerGlassRadius * 2
 
         ZStack {
-            // Layer 1: Circular Frosted Glass Disk (Unified material with Linear Bar!)
+            // Layer 1: Circular Frosted Glass Disk
             ZStack {
                 FrostedGlassSurface(
                     theme: appearance.barTheme,
@@ -212,18 +210,17 @@ struct RingHUDView: View {
 
                 Circle()
                     .fill(ringGlassSheen(for: appearance.barTheme))
-                    .allowsHitTesting(false)
 
                 Circle()
                     .strokeBorder(ringGlassBorder(for: appearance.barTheme), lineWidth: 0.9)
-                    .allowsHitTesting(false)
             }
             .frame(width: diameter, height: diameter)
             .position(layout.center)
             .shadow(color: Color.black.opacity(0.24), radius: 20, x: 0, y: 10)
             .shadow(color: Color.black.opacity(0.10), radius: 4, x: 0, y: 1)
+            .allowsHitTesting(false)
 
-            // Layer 2: Concentric Dual-Ring Divider (Visible gracefully when N >= 13)
+            // Layer 2: Concentric Dual-Ring Divider
             if layout.isDualRing {
                 Circle()
                     .strokeBorder(
@@ -248,8 +245,8 @@ struct RingHUDView: View {
                 .fill(
                     RadialGradient(
                         colors: [
-                            Color.accentColor.opacity(0.22),
-                            Color.white.opacity(0.26)
+                            Color.accentColor.opacity(0.24),
+                            Color.white.opacity(0.28)
                         ],
                         center: .center,
                         startRadius: slot.sectorInnerRadius,
@@ -264,26 +261,28 @@ struct RingHUDView: View {
                         startAngle: slot.startAngle,
                         endAngle: slot.endAngle
                     )
-                    .stroke(Color.white.opacity(0.42), lineWidth: 0.9)
+                    .stroke(Color.white.opacity(0.45), lineWidth: 0.9)
                 )
                 .allowsHitTesting(false)
                 .animation(.easeOut(duration: 0.10), value: activeIdx)
             }
 
-            // Layer 4: Center Hub Well (Neutral Deadzone + Focused App Info)
+            // Layer 4: Center Hub Well
             if layout.deadzoneRadius > 0 {
                 RingCenterHubView(
                     radius: layout.deadzoneRadius,
                     activeEntry: state.activeEntry,
                     pendingPrefix: state.pendingPrefix,
+                    pendingCountdownSeconds: state.pendingCountdownSeconds,
+                    pendingPrefixToken: state.pendingPrefixToken,
                     totalCount: state.entries.count,
-                    theme: appearance.barTheme,
-                    onTap: onTapCenterDismiss
+                    theme: appearance.barTheme
                 )
                 .position(layout.center)
+                .allowsHitTesting(false)
             }
 
-            // Layer 5: App Icons (Inner + Outer Ring)
+            // Layer 5: App Icons (Pure Visual — Zero Frame Overlap Conflicts!)
             ForEach(Array(zip(state.entries.indices, state.entries)), id: \.1.id) { idx, entry in
                 if slots.indices.contains(idx) {
                     RingAppTileView(
@@ -292,13 +291,29 @@ struct RingHUDView: View {
                         appearance: appearance,
                         isSelected: state.activeIndex == idx,
                         isVisibleContent: state.isVisibleContent,
-                        pendingPrefix: state.pendingPrefix,
-                        onTap: { onSelectEntry(entry) }
+                        pendingPrefix: state.pendingPrefix
                     )
                 }
             }
         }
         .frame(width: layout.canvasSize, height: layout.canvasSize)
+        .contentShape(Circle())
+        // Single unified mathematical sector tap handler: clicking anywhere inside a sector activates THAT exact app!
+        .gesture(
+            SpatialTapGesture()
+                .onEnded { value in
+                    let pt = value.location
+                    if let hitIdx = RingGeometry.hitIndex(at: pt, layout: layout, allowOvershoot: false),
+                       state.entries.indices.contains(hitIdx) {
+                        onSelectEntry(state.entries[hitIdx])
+                    } else {
+                        let dist = hypot(pt.x - layout.center.x, pt.y - layout.center.y)
+                        if dist < layout.deadzoneRadius || dist > layout.outerGlassRadius {
+                            onTapCenterDismiss()
+                        }
+                    }
+                }
+        )
         .scaleEffect(state.isVisibleContent ? 1.0 : 0.88)
         .opacity(state.isVisibleContent ? 1.0 : 0.0)
         .animation(
@@ -356,15 +371,16 @@ struct RingHUDView: View {
     }
 }
 
-// MARK: - Center Hub View (Shows Hovered App Name / Multi-Digit Prefix / Neutral State)
+// MARK: - Center Hub View (Shows Hovered App Name / Multi-Digit Countdown / Neutral State)
 
 private struct RingCenterHubView: View {
     let radius: CGFloat
     let activeEntry: ResolvedAppEntry?
     let pendingPrefix: String
+    let pendingCountdownSeconds: Double
+    let pendingPrefixToken: UUID
     let totalCount: Int
     let theme: AppBarTheme
-    let onTap: () -> Void
 
     private var primaryTextColor: Color {
         theme == .frostedLight ? Color.black.opacity(0.86) : Color.white.opacity(0.95)
@@ -382,15 +398,28 @@ private struct RingCenterHubView: View {
             Circle()
                 .strokeBorder(Color.white.opacity(theme == .frostedDark ? 0.18 : 0.36), lineWidth: 0.8)
 
-            VStack(spacing: 2.5) {
+            VStack(spacing: 3.5) {
                 if !pendingPrefix.isEmpty {
                     Text("\(pendingPrefix)_")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundColor(.white)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.accentColor))
+
+                    if pendingCountdownSeconds > 0.05 {
+                        PrefixCountdownBar(
+                            token: pendingPrefixToken,
+                            duration: pendingCountdownSeconds,
+                            width: min(44, diameter * 0.56),
+                            height: 3.5
+                        )
+                    } else {
+                        Text("空格确认 \(pendingPrefix)")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundColor(secondaryTextColor)
+                    }
                 } else if let active = activeEntry {
                     Text(active.name)
                         .font(.system(size: 11.5, weight: .semibold))
@@ -422,7 +451,5 @@ private struct RingCenterHubView: View {
             .frame(width: diameter - 8)
         }
         .frame(width: diameter, height: diameter)
-        .contentShape(Circle())
-        .onTapGesture(perform: onTap)
     }
 }

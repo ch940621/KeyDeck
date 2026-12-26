@@ -86,6 +86,50 @@ struct ShortcutBadgeView: View {
     }
 }
 
+// MARK: - Animated Countdown Bar (For Multi-Digit Numeric Disambiguation)
+
+struct PrefixCountdownBar: View {
+    let token: UUID
+    let duration: Double
+    var width: CGFloat = 56
+    var height: CGFloat = 3.5
+
+    @State private var progress: CGFloat = 1.0
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Capsule(style: .continuous)
+                .fill(Color.white.opacity(0.22))
+            Capsule(style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color(red: 0.42, green: 0.85, blue: 1.0), Color.accentColor],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: max(0, width * progress))
+        }
+        .frame(width: width, height: height)
+        .onAppear {
+            startCountdown()
+        }
+        .onChange(of: token) { _ in
+            startCountdown()
+        }
+    }
+
+    private func startCountdown() {
+        progress = 1.0
+        guard duration > 0.05 else { return }
+        DispatchQueue.main.async {
+            withAnimation(.linear(duration: duration)) {
+                progress = 0.0
+            }
+        }
+    }
+}
+
 // MARK: - Overlay State Model
 
 @MainActor
@@ -94,6 +138,8 @@ final class OverlayState: ObservableObject {
     @Published var hoveredIndex: Int? = nil
     @Published var selectedIndex: Int? = nil
     @Published var pendingPrefix: String = ""
+    @Published var pendingCountdownSeconds: Double = 0.0
+    @Published var pendingPrefixToken: UUID = UUID()
     @Published var isVisibleContent: Bool = false
     @Published var appearance: AppearanceSettings = .defaultValue
     @Published var maxAvailableWidth: CGFloat = 1360
@@ -224,8 +270,8 @@ struct AppTileView: View {
             }
         }
         .frame(width: iconSize, height: iconSize)
-        .scaleEffect(isHighlighted ? 1.08 : (isExactPrefixMatch ? 1.06 : 1.0))
-        .opacity(isPrefixActive && !matchesPrefix ? 0.38 : 1.0)
+        .scaleEffect(isHighlighted ? 1.08 : (isExactPrefixMatch ? 1.07 : (matchesPrefix ? 1.03 : 1.0)))
+        .opacity(isPrefixActive && !matchesPrefix ? 0.26 : 1.0)
         .animation(
             appearance.enableSpringAnimation
                 ? .spring(response: 0.22, dampingFraction: 0.72)
@@ -357,17 +403,32 @@ struct AppBarView: View {
             // Detached Mini Pill Underneath (Only appears on hover or when typing multi-digit 10-20; zero impact on bar proportions!)
             ZStack {
                 if showFloatingPill {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         if !state.pendingPrefix.isEmpty {
-                            Text("编号 \(state.pendingPrefix)_")
-                                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                            Text("\(state.pendingPrefix)_")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color.accentColor))
-                        }
-                        if let active = state.activeEntry, appearance.showHoverAppName {
+
+                            if state.pendingCountdownSeconds > 0.05 {
+                                PrefixCountdownBar(
+                                    token: state.pendingPrefixToken,
+                                    duration: state.pendingCountdownSeconds,
+                                    width: 58,
+                                    height: 4
+                                )
+                                Text("再按数字选 \(state.pendingPrefix)x · 空格确认 \(state.pendingPrefix)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.88))
+                            } else {
+                                Text("等待第二位数字 · 空格/松手确认 \(state.pendingPrefix)")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.90))
+                            }
+                        } else if let active = state.activeEntry, appearance.showHoverAppName {
                             Text(active.name)
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundColor(.white.opacity(0.96))
@@ -379,20 +440,20 @@ struct AppBarView: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 4.5)
+                    .padding(.vertical, 5)
                     .background(
                         Capsule(style: .continuous)
-                            .fill(Color.black.opacity(0.56))
+                            .fill(Color.black.opacity(0.58))
                             .overlay(
                                 Capsule(style: .continuous)
-                                    .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                                    .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
                             )
                     )
                     .shadow(color: Color.black.opacity(0.22), radius: 6, x: 0, y: 3)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
-            .frame(height: 26)
+            .frame(height: 28)
             .animation(.easeOut(duration: 0.14), value: showFloatingPill)
         }
         // Padding around panel for clean unclipped ambient shadow

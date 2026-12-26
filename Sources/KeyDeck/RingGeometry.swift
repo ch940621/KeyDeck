@@ -5,7 +5,6 @@ import Foundation
 
 enum RingGeometry {
     static let innerRingCapacity = 8
-    static let singleRingMaxCount = 12
 
     struct Layout {
         let count: Int
@@ -37,12 +36,17 @@ enum RingGeometry {
         let sectorOuterRadius: CGFloat
     }
 
-    /// Computes mathematically optimal single-ring (N <= 12) or staggered concentric dual-ring (N >= 13) layout.
-    static func computeLayout(count rawCount: Int, userScale: CGFloat = 1.0) -> Layout {
+    /// Computes mathematically optimal single-ring (N <= singleRingLimit) or staggered concentric dual-ring layout.
+    static func computeLayout(
+        count rawCount: Int,
+        userScale: CGFloat = 1.0,
+        singleRingLimit: Int = 12
+    ) -> Layout {
         let count = max(1, rawCount)
-        let s = max(0.78, min(userScale, 1.28))
+        let s = max(0.70, min(userScale, 1.50))
+        let maxSingle = max(6, min(singleRingLimit, 12))
 
-        if count <= singleRingMaxCount {
+        if count <= maxSingle {
             // Adaptive single ring: compact for 2–4 items, gracefully expands up to 12 items with >=25pt chord gap
             let deadzone: CGFloat
             let iconRadius: CGFloat
