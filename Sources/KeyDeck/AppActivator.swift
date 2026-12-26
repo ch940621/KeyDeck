@@ -81,6 +81,157 @@ enum AppActivator {
         }
     }
 
+    // MARK: - Running App Lookup & Quick Window Actions (Quit / Hide / Minimize)
+
+    static func runningApplication(for entry: ResolvedAppEntry) -> NSRunningApplication? {
+        let runningApps = NSWorkspace.shared.runningApplications
+        if let bid = entry.bundleIdentifier,
+           let match = runningApps.first(where: { $0.bundleIdentifier == bid }) {
+            return match
+        }
+        return runningApps.first(where: { $0.bundleURL?.path == entry.path })
+    }
+
+    @discardableResult
+    static func performQuickAction(_ action: QuickAppAction, entry: ResolvedAppEntry) -> String {
+        guard let app = runningApplication(for: entry) else {
+            return "\(entry.name) 未运行"
+        }
+        switch action {
+        case .quit:
+            if app.bundleIdentifier == "com.apple.finder" {
+                app.hide()
+                return "已隐藏 \(entry.name)"
+            }
+            app.terminate()
+            return "已退出 \(entry.name)"
+        case .hide:
+            app.hide()
+            return "已隐藏 \(entry.name)"
+        case .minimize:
+            if minimizeFrontWindow(pid: app.processIdentifier) {
+                return "已最小化 \(entry.name)"
+            }
+            app.hide()
+            return "已隐藏 \(entry.name)"
+        }
+    }
+
+    // MARK: - Same-App Multi-Window Enumeration & Direct Window Activation
+
+    static func enumerateWindows(for entry: ResolvedAppEntry, limit: Int = 6) -> [AppWindowItem] {
+        guard isAccessibilityTrusted(prompt: false),
+              let app = runningApplication(for: entry) else {
+            return []
+        }
+
+        let pid = app.processIdentifier
+        let appElement = AXUIElementCreateApplication(pid)
+        var windowsRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+              let axWindows = windowsRef as? [AXUIElement],
+              !axWindows.isEmpty else {
+            return []
+        }
+
+        var items: [AppWindowItem] = []
+        for (rawIdx, win) in axWindows.enumerated() {
+            // Skip non-standard tiny helper popovers
+            var subroleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXSubroleAttribute as CFString, &subroleRef) == .success,
+               let subrole = subroleRef as? String,
+               subrole != kAXStandardWindowSubrole as String && subrole != kAXDialogSubrole as String {
+                continue
+            }
+
+            var sizeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef) == .success,
+               let axVal = sizeRef, CFGetTypeID(axVal) == AXValueGetTypeID() {
+                var size = CGSize.zero
+                if AXValueGetValue(axVal as! AXValue, .cgSize, &size), (size.width < 80 || size.height < 60) {
+                    continue
+                }
+            }
+
+            var titleRef: CFTypeRef?
+            let rawTitle: String = {
+                if AXUIElementCopyAttributeValue(win, kAXTitleAttribute as CFString, &titleRef) == .success,
+                   let str = titleRef as? String {
+                    return str.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return ""
+            }()
+
+            var minRef: CFTypeRef?
+            let isMinimized: Bool = {
+                if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+                   let num = minRef as? NSNumber {
+                    return num.boolValue
+                }
+                return false
+            }()
+
+            var mainRef: CFTypeRef?
+            let isMain: Bool = {
+                if AXUIElementCopyAttributeValue(win, kAXMainAttribute as CFString, &mainRef) == .success,
+                   let num = mainRef as? NSNumber {
+                    return num.boolValue
+                }
+                return false
+            }()
+
+            let displayTitle = rawTitle.isEmpty ? "\(entry.name) 窗口 \(items.count + 1)" : rawTitle
+            let key = "\(items.count + 1)"
+            items.append(AppWindowItem(
+                id: "\(pid)_\(rawIdx)_\(items.count)",
+                pid: pid,
+                windowIndex: rawIdx,
+                title: displayTitle,
+                isMinimized: isMinimized,
+                isMain: isMain,
+                shortcutKey: key
+            ))
+            if items.count >= limit { break }
+        }
+
+        return items
+    }
+
+    @discardableResult
+    static func activateWindow(_ item: AppWindowItem, entry: ResolvedAppEntry) -> String {
+        guard let app = runningApplication(for: entry) else {
+            return activateOrToggle(entry: entry, frontmostAction: .doNothing)
+        }
+
+        if app.isHidden {
+            app.unhide()
+        }
+
+        if isAccessibilityTrusted(prompt: false) {
+            let appElement = AXUIElementCreateApplication(item.pid)
+            var windowsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+               let axWindows = windowsRef as? [AXUIElement],
+               axWindows.indices.contains(item.windowIndex) {
+                let targetWin = axWindows[item.windowIndex]
+                if item.isMinimized {
+                    _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+                _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                _ = AXUIElementSetAttributeValue(targetWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+            }
+        }
+
+        if #available(macOS 14.0, *) {
+            app.activate()
+        } else {
+            app.activate(options: [.activateIgnoringOtherApps])
+        }
+
+        return "已切换至 \(item.title)"
+    }
+
     // MARK: - Accessibility Window Helpers (Minimize / Unminimize)
 
     private static func minimizeFrontWindow(pid: pid_t) -> Bool {

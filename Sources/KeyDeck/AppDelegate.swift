@@ -311,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
     // MARK: - TriggerEngineDelegate
 
     func triggerEngineDidRequestShow(profile: AppProfile, trigger: TriggerBinding, isHoldMode: Bool, silentHUD: Bool) {
-        overlay.show(profile: profile, trigger: trigger, silentHUD: silentHUD)
+        overlay.show(profile: profile, trigger: trigger, isHoldMode: isHoldMode, silentHUD: silentHUD)
     }
 
     func triggerEngineDidRequestHide(switchHoveredIfEnabled: Bool) {
@@ -334,12 +334,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
         overlay.hasLongerShortcutPrefix(prefix)
     }
 
+    func triggerEngineHasActiveSelection() -> Bool {
+        overlay.hasActiveSelection
+    }
+
+    func triggerEngineHasExpandedWindows() -> Bool {
+        overlay.hasExpandedWindows
+    }
+
+    func triggerEngineDidRequestExpandWindows() -> Bool {
+        overlay.expandWindowsForActiveSelection()
+    }
+
+    func triggerEngineDidRequestCollapseWindows() -> Bool {
+        overlay.collapseWindows()
+    }
+
     func triggerEngineDidRequestMoveSelection(delta: Int) {
         overlay.moveSelection(delta: delta)
     }
 
     func triggerEngineDidRequestActivateSelection(triggerLabel: String) -> Bool {
         overlay.activateSelectedEntry(triggerLabel: triggerLabel)
+    }
+
+    func triggerEngineDidRequestQuickAction(_ action: QuickAppAction) -> Bool {
+        overlay.performQuickActionOnSelection(action)
     }
 
     func triggerEngineDidTogglePause(isPaused: Bool) {

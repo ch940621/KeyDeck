@@ -24,7 +24,7 @@ struct AboutTabView: View {
                     Text("瞬切 KeyDeck")
                         .font(.system(size: 21, weight: .bold, design: .rounded))
 
-                    Text("版本 1.0.0 · 原生 macOS 极速应用切换器")
+                    Text("版本 1.1.0 · 原生 macOS 极速应用切换器")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }
@@ -42,21 +42,21 @@ struct AboutTabView: View {
                         icon: "circle.hexagongrid.fill",
                         tint: .cyan,
                         title: "切换条与环形轮盘双形态",
-                        detail: "各自通过独立触发按键管理启停；轮盘自动适配单环与内 8 + 外环双层排布，轻滑松手直达目标。"
+                        detail: "各自通过独立触发按键管理启停；轮盘自动适配单环与内 8 + 外环双层排布，支持同应用多窗口二级展开。"
                     )
                     KDCardDivider()
                     FeatureBulletRow(
-                        icon: "number.circle.fill",
+                        icon: "pin.circle.fill",
                         tint: .indigo,
-                        title: "灵活按键序号排布",
-                        detail: "支持「1–9, 0, Q–P」混合排布、「1–9, 10–19, 20…」连续纯数字序号与自定义按键序列。"
+                        title: "固定 + 动态混合与场景应用集",
+                        detail: "前排固定槽位锁定肌肉记忆，尾随槽位动态追踪运行应用；可为不同工作场景绑定独立触发键。"
                     )
                     KDCardDivider()
                     FeatureBulletRow(
-                        icon: "macwindow.badge.plus",
+                        icon: "icloud.fill",
                         tint: .teal,
-                        title: "智能窗口唤醒与隐藏",
-                        detail: "自动展开已隐藏或最小化的窗口；再次触发当前前台应用时可按习惯隐藏或最小化。"
+                        title: "iCloud Drive 同步与配置备份",
+                        detail: "自动通过 iCloud Drive 跨设备同步全部偏好配置，并支持 JSON 一键导入导出。"
                     )
                 }
 

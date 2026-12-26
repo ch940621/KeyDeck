@@ -79,6 +79,9 @@ final class SettingsStore: ObservableObject {
     @Published var config: AppConfig {
         didSet {
             guard !isLoading else { return }
+            if !isApplyingCloudSync {
+                config.configUpdatedAt = Date()
+            }
             scheduleSaveConfig()
         }
     }
@@ -102,8 +105,10 @@ final class SettingsStore: ObservableObject {
     let usageURL: URL
 
     private var isLoading = false
+    private var isApplyingCloudSync = false
     private var saveConfigWorkItem: DispatchWorkItem?
     private var saveUsageWorkItem: DispatchWorkItem?
+    private var cloudSyncTimer: Timer?
     private var workspaceObserver: NSObjectProtocol?
     private var launchObserver: NSObjectProtocol?
     private var terminateObserver: NSObjectProtocol?
@@ -124,6 +129,14 @@ final class SettingsStore: ObservableObject {
         startWorkspaceObservers()
         refreshAccessibilityStatus()
         startPermissionWatcher()
+        startCloudSyncWatcher()
+
+        if config.iCloudSyncEnabled {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self = self else { return }
+                CloudSyncManager.shared.syncNow(with: self)
+            }
+        }
 
         // Pre-warm icons for running apps and preview apps
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
@@ -136,6 +149,7 @@ final class SettingsStore: ObservableObject {
         if let o = launchObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         if let o = terminateObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         permissionTimer?.invalidate()
+        cloudSyncTimer?.invalidate()
     }
 
     private func prewarmCommonIcons() {
@@ -177,6 +191,10 @@ final class SettingsStore: ObservableObject {
             let idx = config.profiles.firstIndex(where: { $0.kind == .dock }).map { $0 + 1 } ?? 0
             config.profiles.insert(.defaultSwitcherProfile(), at: idx)
         }
+        if !config.profiles.contains(where: { $0.kind == .hybrid }) {
+            let idx = config.profiles.firstIndex(where: { $0.kind == .switcher }).map { $0 + 1 } ?? 0
+            config.profiles.insert(.defaultHybridProfile(), at: idx)
+        }
         if !config.profiles.contains(where: { $0.id == config.activeProfileID }) {
             config.activeProfileID = config.profiles.first(where: { $0.kind == .switcher })?.id
                 ?? config.profiles.first!.id
@@ -204,6 +222,44 @@ final class SettingsStore: ObservableObject {
         encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(config) {
             try? data.write(to: configURL, options: .atomic)
+        }
+        if config.iCloudSyncEnabled && !isApplyingCloudSync {
+            CloudSyncManager.shared.pushToCloud(config)
+        }
+    }
+
+    func applySyncedConfig(_ synced: AppConfig) {
+        isLoading = true
+        isApplyingCloudSync = true
+        self.config = synced
+        isApplyingCloudSync = false
+        isLoading = false
+
+        // Persist locally without re-pushing back to cloud
+        ensureDirectoryExists()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        if let data = try? encoder.encode(config) {
+            try? data.write(to: configURL, options: .atomic)
+        }
+    }
+
+    func setICloudSyncEnabled(_ enabled: Bool) {
+        config.iCloudSyncEnabled = enabled
+        if enabled {
+            CloudSyncManager.shared.syncNow(with: self, preferCloudOnFirstEnable: true)
+        } else {
+            CloudSyncManager.shared.statusText = "未开启"
+        }
+    }
+
+    private func startCloudSyncWatcher() {
+        cloudSyncTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.config.iCloudSyncEnabled else { return }
+                CloudSyncManager.shared.syncNow(with: self)
+            }
         }
     }
 
@@ -323,22 +379,63 @@ final class SettingsStore: ObservableObject {
         return activeProfile
     }
 
-    func addCustomProfile() -> AppProfile {
+    func addCustomProfile(
+        name: String? = nil,
+        kind: ProfileKind = .custom,
+        iconSymbol: String = "square.grid.2x2",
+        apps: [AppItemRef] = []
+    ) -> AppProfile {
         let count = config.profiles.filter { $0.kind == .custom }.count
         let profile = AppProfile(
             id: UUID(),
-            name: "自定义配置 \(count + 1)",
-            kind: .custom,
+            name: name ?? "工作场景 \(count + 1)",
+            kind: kind,
+            iconSymbol: iconSymbol,
             includeFinderFirst: false,
             excludeNotRunning: false,
             shortcutLayout: activeProfile.shortcutLayout,
             shortcutSequence: KeyCodeMap.defaultSequence,
             maxItems: 20,
-            customApps: [],
+            pinnedApps: kind == .hybrid ? apps : [],
+            customApps: kind == .custom ? apps : [],
             excludedApps: []
         )
         config.profiles.append(profile)
         return profile
+    }
+
+    func runningAppRefs() -> [AppItemRef] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.bundleIdentifier != Bundle.main.bundleIdentifier }
+            .compactMap { app in
+                guard let url = app.bundleURL else { return nil }
+                let name = app.localizedName ?? url.deletingPathExtension().lastPathComponent
+                return AppItemRef(name: name, path: url.path, bundleIdentifier: app.bundleIdentifier)
+            }
+    }
+
+    func triggersBound(to profileID: UUID) -> [TriggerBinding] {
+        allEnabledTriggers.filter { $0.targetProfileID == profileID }
+    }
+
+    func bindNewTrigger(
+        to profileID: UUID,
+        presentation: SwitcherPresentation,
+        mode: TriggerMode = .doubleTapToggle,
+        modifiers: [ModifierFamily] = [.option],
+        side: ModifierSide = .any
+    ) {
+        config.extraTriggers.append(
+            TriggerBinding(
+                mode: mode,
+                modifiers: modifiers,
+                side: side,
+                presentation: presentation,
+                targetProfileID: profileID,
+                isEnabled: true,
+                isPrimary: false
+            )
+        )
     }
 
     func duplicateProfile(_ profile: AppProfile) -> AppProfile {
@@ -481,6 +578,26 @@ final class SettingsStore: ObservableObject {
         }
 
         var rawItems: [AppItemRef] = []
+        var pinnedKeys = Set<String>()
+
+        func orderedRunningApps() -> [NSRunningApplication] {
+            var byKey: [String: NSRunningApplication] = [:]
+            for app in runningApps {
+                if let key = appKey(for: app) { byKey[key] = app }
+            }
+            var orderedApps: [NSRunningApplication] = []
+            for key in mruAppIdentifiers {
+                if let app = byKey.removeValue(forKey: key) {
+                    orderedApps.append(app)
+                }
+            }
+            for app in runningApps {
+                if let key = appKey(for: app), byKey.removeValue(forKey: key) != nil {
+                    orderedApps.append(app)
+                }
+            }
+            return orderedApps
+        }
 
         switch profile.kind {
         case .dock:
@@ -499,22 +616,7 @@ final class SettingsStore: ObservableObject {
             }
 
         case .switcher:
-            var byKey: [String: NSRunningApplication] = [:]
-            for app in runningApps {
-                if let key = appKey(for: app) { byKey[key] = app }
-            }
-            var orderedApps: [NSRunningApplication] = []
-            for key in mruAppIdentifiers {
-                if let app = byKey.removeValue(forKey: key) {
-                    orderedApps.append(app)
-                }
-            }
-            for app in runningApps {
-                if let key = appKey(for: app), byKey.removeValue(forKey: key) != nil {
-                    orderedApps.append(app)
-                }
-            }
-
+            var orderedApps = orderedRunningApps()
             if profile.includeFinderFirst {
                 if let finderIdx = orderedApps.firstIndex(where: { $0.bundleIdentifier == "com.apple.finder" }) {
                     let finder = orderedApps.remove(at: finderIdx)
@@ -527,12 +629,28 @@ final class SettingsStore: ObservableObject {
                     ))
                 }
             }
-
             for app in orderedApps {
                 guard let url = app.bundleURL else { continue }
                 let name = app.localizedName ?? url.deletingPathExtension().lastPathComponent
                 let ref = AppItemRef(name: name, path: url.path, bundleIdentifier: app.bundleIdentifier)
                 if !rawItems.contains(where: { $0.path == ref.path }) {
+                    rawItems.append(ref)
+                }
+            }
+
+        case .hybrid:
+            // Pinned muscle-memory apps ALWAYS occupy the leading slots in exact fixed order!
+            for pinned in profile.pinnedApps {
+                guard !rawItems.contains(where: { $0.path == pinned.path || ($0.bundleIdentifier != nil && $0.bundleIdentifier == pinned.bundleIdentifier) }) else { continue }
+                rawItems.append(pinned)
+                pinnedKeys.insert(pinned.bundleIdentifier ?? pinned.path)
+            }
+            // Trailing slots dynamically fill with other running apps in MRU order!
+            for app in orderedRunningApps() {
+                guard let url = app.bundleURL else { continue }
+                let name = app.localizedName ?? url.deletingPathExtension().lastPathComponent
+                let ref = AppItemRef(name: name, path: url.path, bundleIdentifier: app.bundleIdentifier)
+                if !rawItems.contains(where: { $0.path == ref.path || ($0.bundleIdentifier != nil && $0.bundleIdentifier == ref.bundleIdentifier) }) {
                     rawItems.append(ref)
                 }
             }
@@ -544,6 +662,10 @@ final class SettingsStore: ObservableObject {
         var filtered = rawItems.filter { !isExcluded(bundleID: $0.bundleIdentifier, path: $0.path) }
         if profile.excludeNotRunning && profile.kind != .switcher {
             filtered = filtered.filter { ref in
+                // In hybrid mode, always keep pinned muscle-memory slots visible
+                if profile.kind == .hybrid && pinnedKeys.contains(ref.bundleIdentifier ?? ref.path) {
+                    return true
+                }
                 if let bid = ref.bundleIdentifier, runningByBundle[bid] != nil { return true }
                 return runningByPath[ref.path] != nil
             }
@@ -599,7 +721,7 @@ final class SettingsStore: ObservableObject {
             guard resolved.count < maxCount else { break }
 
             let assignedKey: String
-            if profile.kind == .custom,
+            if (profile.kind == .custom || profile.kind == .hybrid),
                let custom = item.customKey?.trimmingCharacters(in: .whitespaces).uppercased(),
                !custom.isEmpty,
                !usedKeys.contains(custom) {
@@ -617,6 +739,7 @@ final class SettingsStore: ObservableObject {
             }
 
             let isFront = (item.bundleIdentifier != nil && item.bundleIdentifier == frontBundleID)
+            let isPinned = pinnedKeys.contains(item.bundleIdentifier ?? item.path)
 
             resolved.append(ResolvedAppEntry(
                 id: "\(item.id)_\(resolved.count)",
@@ -625,7 +748,8 @@ final class SettingsStore: ObservableObject {
                 bundleIdentifier: item.bundleIdentifier,
                 shortcutKey: assignedKey,
                 isRunning: isRunning,
-                isFrontmost: isFront
+                isFrontmost: isFront,
+                isPinned: isPinned
             ))
         }
 

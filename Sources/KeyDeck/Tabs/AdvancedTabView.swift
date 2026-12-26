@@ -209,6 +209,40 @@ struct AdvancedTabView: View {
                         isOn: $store.config.doubleTapPrimaryTogglesPause
                     )
                 }
+
+                // 5. Multi-Window Expansion & Optional Quick Window Actions
+                KDSettingsCard(
+                    "多窗口展开与快捷动作",
+                    footer: "开启快捷动作后，当指针悬停或键盘选中某个应用时，可按 ⇧Q 退出、⇧H 隐藏、⇧M 最小化（若 Q/H/M 未被占用为应用序号，也可单键直接触发）。"
+                ) {
+                    KDToggleRow(
+                        title: "同应用多窗口二级展开",
+                        subtitle: "在包含多个窗口的应用上短暂停留或按 ↓ 键，展开该应用全部窗口（含已最小化窗口）并一键直达",
+                        isOn: $store.config.enableMultiWindowExpand
+                    )
+                    if store.config.enableMultiWindowExpand {
+                        KDCardDivider()
+                        KDSliderRow(
+                            title: "悬停展开延迟",
+                            valueText: "\(Int(store.config.multiWindowHoverDelayMs)) ms",
+                            value: $store.config.multiWindowHoverDelayMs,
+                            range: 150...800,
+                            step: 50
+                        )
+                    }
+                    KDCardDivider()
+                    KDToggleRow(
+                        title: "启用快捷窗口动作（退出 / 隐藏 / 最小化）",
+                        subtitle: "在切换条或环形轮盘中直接对选中应用执行退出、隐藏或最小化操作",
+                        isOn: $store.config.enableQuickActions
+                    )
+                    KDCardDivider()
+                    KDToggleRow(
+                        title: "启用环形轮盘外甩退出应用",
+                        subtitle: "按住唤出轮盘并指向某个应用后，继续将光标大幅滑出外缘并松手以退出该应用",
+                        isOn: $store.config.enableRingFlingToQuit
+                    )
+                }
             }
             .padding(.horizontal, 24)
             .padding(.vertical, 18)

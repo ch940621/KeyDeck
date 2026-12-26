@@ -144,6 +144,15 @@ final class OverlayState: ObservableObject {
     @Published var appearance: AppearanceSettings = .defaultValue
     @Published var maxAvailableWidth: CGFloat = 1360
 
+    // Multi-Window Secondary Expansion
+    @Published var expandedAppIndex: Int? = nil
+    @Published var expandedWindows: [AppWindowItem] = []
+    @Published var selectedWindowIndex: Int? = nil
+
+    // Opt-In Quick Actions & Ring Fling-to-Quit
+    @Published var quickActionsEnabled: Bool = false
+    @Published var isFlingQuitArmed: Bool = false
+
     var activeIndex: Int? {
         hoveredIndex ?? selectedIndex
     }
@@ -151,6 +160,16 @@ final class OverlayState: ObservableObject {
     var activeEntry: ResolvedAppEntry? {
         guard let idx = activeIndex, entries.indices.contains(idx) else { return nil }
         return entries[idx]
+    }
+
+    var expandedEntry: ResolvedAppEntry? {
+        guard let idx = expandedAppIndex, entries.indices.contains(idx) else { return nil }
+        return entries[idx]
+    }
+
+    var activeWindow: AppWindowItem? {
+        guard let idx = selectedWindowIndex, expandedWindows.indices.contains(idx) else { return nil }
+        return expandedWindows[idx]
     }
 }
 
@@ -290,6 +309,9 @@ struct AppTileView: View {
 struct AppBarView: View {
     @ObservedObject var state: OverlayState
     let onSelectEntry: (ResolvedAppEntry) -> Void
+    let onSelectWindow: (AppWindowItem, ResolvedAppEntry) -> Void
+    let onHoverIndexChanged: (Int?) -> Void
+    let onQuickAction: (QuickAppAction, ResolvedAppEntry) -> Void
 
     static func computeLayout(
         entryCount: Int,
@@ -382,11 +404,22 @@ struct AppBarView: View {
                                 onHover: { hovering in
                                     if hovering {
                                         state.hoveredIndex = idx
+                                        onHoverIndexChanged(idx)
                                     } else if state.hoveredIndex == idx {
                                         state.hoveredIndex = nil
+                                        onHoverIndexChanged(nil)
                                     }
                                 }
                             )
+                            .contextMenu {
+                                Button("切换到 \(entry.name)") { onSelectEntry(entry) }
+                                if entry.isRunning {
+                                    Divider()
+                                    Button("隐藏 \(entry.name)") { onQuickAction(.hide, entry) }
+                                    Button("最小化窗口") { onQuickAction(.minimize, entry) }
+                                    Button("退出 \(entry.name)") { onQuickAction(.quit, entry) }
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, layout.hPad)
@@ -400,9 +433,56 @@ struct AppBarView: View {
             .shadow(color: Color.black.opacity(0.24), radius: 18, x: 0, y: 10)
             .shadow(color: Color.black.opacity(0.10), radius: 3, x: 0, y: 1)
 
-            // Detached Mini Pill Underneath (Only appears on hover or when typing multi-digit 10-20; zero impact on bar proportions!)
+            // Secondary Multi-Window Strip OR Detached Info Pill Underneath (Never alters main bar proportions!)
             ZStack {
-                if showFloatingPill {
+                if let expEntry = state.expandedEntry, state.expandedWindows.count >= 2 {
+                    HStack(spacing: 6) {
+                        ForEach(Array(state.expandedWindows.enumerated()), id: \.element.id) { wIdx, win in
+                            let isWinSelected = (state.selectedWindowIndex == wIdx)
+                            Button {
+                                onSelectWindow(win, expEntry)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(win.shortcutKey)
+                                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                                        .foregroundColor(.white)
+                                        .frame(width: 16, height: 16)
+                                        .background(Circle().fill(isWinSelected ? Color.accentColor : Color.white.opacity(0.22)))
+                                    if win.isMinimized {
+                                        Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                            .font(.system(size: 9))
+                                            .foregroundColor(.yellow)
+                                    }
+                                    Text(win.title)
+                                        .font(.system(size: 11.5, weight: isWinSelected ? .semibold : .medium))
+                                        .foregroundColor(.white.opacity(0.95))
+                                        .lineLimit(1)
+                                        .frame(maxWidth: 150)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isWinSelected ? Color.accentColor.opacity(0.75) : Color.black.opacity(0.56))
+                                        .overlay(
+                                            Capsule(style: .continuous)
+                                                .strokeBorder(Color.white.opacity(isWinSelected ? 0.55 : 0.22), lineWidth: 0.75)
+                                        )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering in
+                                if hovering {
+                                    state.selectedWindowIndex = wIdx
+                                } else if state.selectedWindowIndex == wIdx {
+                                    state.selectedWindowIndex = nil
+                                }
+                            }
+                        }
+                    }
+                    .shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                } else if showFloatingPill {
                     HStack(spacing: 8) {
                         if !state.pendingPrefix.isEmpty {
                             Text("\(state.pendingPrefix)_")
@@ -437,6 +517,11 @@ struct AppBarView: View {
                                     .font(.system(size: 10.5, weight: .medium))
                                     .foregroundColor(Color(red: 0.48, green: 0.86, blue: 1.0))
                             }
+                            if state.quickActionsEnabled && active.isRunning {
+                                Text("⇧Q 退出 · ⇧H 隐藏 · ⇧M 最小化")
+                                    .font(.system(size: 10, weight: .regular))
+                                    .foregroundColor(.white.opacity(0.62))
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
@@ -453,8 +538,9 @@ struct AppBarView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 }
             }
-            .frame(height: 28)
+            .frame(height: 30)
             .animation(.easeOut(duration: 0.14), value: showFloatingPill)
+            .animation(.spring(response: 0.22, dampingFraction: 0.80), value: state.expandedWindows.count)
         }
         // Padding around panel for clean unclipped ambient shadow
         .padding(.horizontal, 26)

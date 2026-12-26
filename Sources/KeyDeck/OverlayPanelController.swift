@@ -16,11 +16,15 @@ final class OverlayPanelController {
     private var toastPanel: NonActivatingOverlayPanel?
     private var toastHideWorkItem: DispatchWorkItem?
     private var hideOrderOutWorkItem: DispatchWorkItem?
+    private var windowExpandDwellWorkItem: DispatchWorkItem?
 
     private var ringPointerTimer: Timer?
     private var ringOpenPointer: NSPoint = .zero
     private var ringPointerEngaged: Bool = false
     private var activeRingLayout: RingGeometry.Layout?
+    private var activeRingSlots: [RingGeometry.Slot] = []
+    private var activeProfileSnapshot: AppProfile?
+    private var isHoldSession: Bool = false
 
     private let state = OverlayState()
     private var activePresentation: SwitcherPresentation = .bar
@@ -37,6 +41,14 @@ final class OverlayPanelController {
     var currentFrame: NSRect? {
         guard let p = activePanel, p.isVisible else { return nil }
         return p.frame
+    }
+
+    var hasActiveSelection: Bool {
+        state.activeEntry != nil
+    }
+
+    var hasExpandedWindows: Bool {
+        state.expandedAppIndex != nil && state.expandedWindows.count >= 2
     }
 
     private var activePanel: NonActivatingOverlayPanel? {
@@ -64,11 +76,25 @@ final class OverlayPanelController {
     private func ensureBarPanel() -> NonActivatingOverlayPanel {
         if let existing = barPanel { return existing }
         let p = makePanel(initialRect: NSRect(x: 0, y: 0, width: 480, height: 150))
-        let hosting = NSHostingView(rootView: AppBarView(state: state) { [weak self] entry in
-            self?.activate(entry: entry, triggerLabel: self?.activeTriggerLabel ?? "点击")
-            TriggerEngine.shared.resetSessionState()
-            self?.hide(switchHoveredIfEnabled: false)
-        })
+        let hosting = NSHostingView(rootView: AppBarView(
+            state: state,
+            onSelectEntry: { [weak self] entry in
+                self?.activate(entry: entry, triggerLabel: self?.activeTriggerLabel ?? "点击")
+                TriggerEngine.shared.resetSessionState()
+                self?.hide(switchHoveredIfEnabled: false)
+            },
+            onSelectWindow: { [weak self] win, entry in
+                self?.activateWindow(win, entry: entry, triggerLabel: self?.activeTriggerLabel ?? "点击")
+                TriggerEngine.shared.resetSessionState()
+                self?.hide(switchHoveredIfEnabled: false)
+            },
+            onHoverIndexChanged: { [weak self] idx in
+                self?.scheduleWindowExpandIfNeeded(for: idx)
+            },
+            onQuickAction: { [weak self] action, entry in
+                _ = self?.executeQuickAction(action, on: entry)
+            }
+        ))
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         p.contentView = hosting
@@ -78,11 +104,16 @@ final class OverlayPanelController {
 
     private func ensureRingPanel() -> NonActivatingOverlayPanel {
         if let existing = ringPanel { return existing }
-        let p = makePanel(initialRect: NSRect(x: 0, y: 0, width: 320, height: 320))
+        let p = makePanel(initialRect: NSRect(x: 0, y: 0, width: 420, height: 420))
         let hosting = NSHostingView(rootView: RingHUDView(
             state: state,
             onSelectEntry: { [weak self] entry in
                 self?.activate(entry: entry, triggerLabel: self?.activeTriggerLabel ?? "点击")
+                TriggerEngine.shared.resetSessionState()
+                self?.hide(switchHoveredIfEnabled: false)
+            },
+            onSelectWindow: { [weak self] win, entry in
+                self?.activateWindow(win, entry: entry, triggerLabel: self?.activeTriggerLabel ?? "点击")
                 TriggerEngine.shared.resetSessionState()
                 self?.hide(switchHoveredIfEnabled: false)
             },
@@ -119,9 +150,11 @@ final class OverlayPanelController {
 
     // MARK: - Show / Prepare
 
-    func show(profile: AppProfile, trigger: TriggerBinding, silentHUD: Bool) {
+    func show(profile: AppProfile, trigger: TriggerBinding, isHoldMode: Bool, silentHUD: Bool) {
         hideOrderOutWorkItem?.cancel()
         hideOrderOutWorkItem = nil
+        windowExpandDwellWorkItem?.cancel()
+        windowExpandDwellWorkItem = nil
 
         let store = SettingsStore.shared
         let entries = store.resolveEntries(for: profile)
@@ -129,7 +162,6 @@ final class OverlayPanelController {
         let visibleFrame = screen.visibleFrame
         let presentation = trigger.presentation
 
-        // If switching directly between Bar and Ring, immediately order out the other panel
         if presentation != activePresentation {
             stopRingMouseMonitors()
             if activePresentation == .bar {
@@ -140,12 +172,20 @@ final class OverlayPanelController {
             activePresentation = presentation
         }
 
+        activeProfileSnapshot = profile
+        isHoldSession = isHoldMode
         activeTriggerLabel = "\(presentation.displayName) · \(trigger.fullDisplayString)"
         state.entries = entries
         state.appearance = store.config.appearance
+        state.quickActionsEnabled = store.config.enableQuickActions
         state.hoveredIndex = nil
         state.selectedIndex = nil
+        state.expandedAppIndex = nil
+        state.expandedWindows = []
+        state.selectedWindowIndex = nil
+        state.isFlingQuitArmed = false
         state.pendingPrefix = ""
+        state.pendingCountdownSeconds = 0.0
         state.maxAvailableWidth = max(460, visibleFrame.width * 0.92 - 52)
 
         guard !silentHUD else { return }
@@ -167,8 +207,8 @@ final class OverlayPanelController {
             maxAvailableWidth: state.maxAvailableWidth
         )
 
-        let totalWidth = max(280, (entries.isEmpty ? 280 : layout.barWidth) + 52)
-        let totalHeight = (entries.isEmpty ? 84 : layout.barHeight) + 74
+        let totalWidth = max(320, (entries.isEmpty ? 320 : layout.barWidth) + 52)
+        let totalHeight = (entries.isEmpty ? 84 : layout.barHeight) + 78
 
         let originX = round(visibleFrame.midX - totalWidth / 2)
         let originY: CGFloat
@@ -192,6 +232,7 @@ final class OverlayPanelController {
             singleRingLimit: state.appearance.ringSingleMaxCount
         )
         activeRingLayout = layout
+        activeRingSlots = RingGeometry.slots(for: layout)
 
         let pointer = NSEvent.mouseLocation
         let anchor: CGPoint
@@ -239,7 +280,72 @@ final class OverlayPanelController {
         }
     }
 
-    // MARK: - 60Hz Active-Only Radial Pointer Tracking (Zero Dropped Events Across Non-Activating Panels & Overshoot!)
+    // MARK: - Multi-Window Secondary Expansion (Dwell + Keyboard ↓)
+
+    private func scheduleWindowExpandIfNeeded(for index: Int?) {
+        windowExpandDwellWorkItem?.cancel()
+        windowExpandDwellWorkItem = nil
+
+        let config = SettingsStore.shared.config
+        guard config.enableMultiWindowExpand else { return }
+
+        guard let idx = index, state.entries.indices.contains(idx) else {
+            return
+        }
+
+        if state.expandedAppIndex == idx { return }
+
+        let entry = state.entries[idx]
+        guard entry.isRunning else {
+            collapseWindows()
+            return
+        }
+
+        let delaySec = max(0.12, min(config.multiWindowHoverDelayMs / 1000.0, 1.0))
+        let item = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            guard self.isVisible, self.state.activeIndex == idx, self.state.entries.indices.contains(idx) else { return }
+            let windows = AppActivator.enumerateWindows(for: self.state.entries[idx], limit: 6)
+            if windows.count >= 2 {
+                self.state.expandedAppIndex = idx
+                self.state.expandedWindows = windows
+                self.state.selectedWindowIndex = nil
+            } else if self.state.expandedAppIndex != nil {
+                self.collapseWindows()
+            }
+        }
+        windowExpandDwellWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: item)
+    }
+
+    @discardableResult
+    func expandWindowsForActiveSelection() -> Bool {
+        windowExpandDwellWorkItem?.cancel()
+        windowExpandDwellWorkItem = nil
+
+        guard let idx = state.activeIndex, state.entries.indices.contains(idx) else {
+            return false
+        }
+        let windows = AppActivator.enumerateWindows(for: state.entries[idx], limit: 6)
+        guard windows.count >= 2 else { return false }
+        state.expandedAppIndex = idx
+        state.expandedWindows = windows
+        state.selectedWindowIndex = 0
+        return true
+    }
+
+    @discardableResult
+    func collapseWindows() -> Bool {
+        windowExpandDwellWorkItem?.cancel()
+        windowExpandDwellWorkItem = nil
+        let had = (state.expandedAppIndex != nil || !state.expandedWindows.isEmpty)
+        state.expandedAppIndex = nil
+        state.expandedWindows = []
+        state.selectedWindowIndex = nil
+        return had
+    }
+
+    // MARK: - 60Hz Active-Only Radial Pointer Tracking (Primary Ring + Secondary Window Fan + Fling-to-Quit)
 
     private func startRingMouseMonitors() {
         stopRingMouseMonitors()
@@ -265,44 +371,95 @@ final class OverlayPanelController {
 
         let screenPt = NSEvent.mouseLocation
 
-        // Edge-clamp safety: wait for >= 4pt real pointer travel before engaging hover so corner spawns never auto-select
         if !ringPointerEngaged {
             let moved = hypot(screenPt.x - ringOpenPointer.x, screenPt.y - ringOpenPointer.y)
             guard moved >= 4.0 else { return }
             ringPointerEngaged = true
         }
 
-        // Convert AppKit bottom-left screen coords -> SwiftUI canvas top-left coords
         let scaleX = layout.canvasSize / max(1, p.frame.width)
         let scaleY = layout.canvasSize / max(1, p.frame.height)
         let localX = (screenPt.x - p.frame.minX) * scaleX
         let localY = (p.frame.maxY - screenPt.y) * scaleY
         let canvasPoint = CGPoint(x: localX, y: localY)
 
+        // 1. Check secondary multi-window fan FIRST when expanded!
+        if let expIdx = state.expandedAppIndex,
+           activeRingSlots.indices.contains(expIdx),
+           state.expandedWindows.count >= 2 {
+            let anchorAngle = activeRingSlots[expIdx].angle
+            if let wHit = RingGeometry.windowFanHitIndex(
+                at: canvasPoint,
+                count: state.expandedWindows.count,
+                anchorAngle: anchorAngle,
+                layout: layout,
+                allowOvershoot: true
+            ) {
+                state.hoveredIndex = expIdx
+                state.selectedWindowIndex = wHit
+                state.isFlingQuitArmed = false
+                return
+            } else {
+                state.selectedWindowIndex = nil
+            }
+        }
+
+        // 2. Hit-test primary/dual ring sectors
         let hit = RingGeometry.hitIndex(at: canvasPoint, layout: layout, allowOvershoot: true)
         if state.hoveredIndex != hit {
             state.hoveredIndex = hit
             if hit != nil {
                 state.selectedIndex = nil
             }
+            if hit != state.expandedAppIndex {
+                _ = collapseWindows()
+            }
+            scheduleWindowExpandIfNeeded(for: hit)
+        }
+
+        // 3. Opt-in Fling-to-Quit check (only in hold mode, when enabled, and no window fan open on that sector)
+        let config = SettingsStore.shared.config
+        if config.enableRingFlingToQuit &&
+           isHoldSession &&
+           !hasExpandedWindows,
+           let hIdx = hit,
+           state.entries.indices.contains(hIdx),
+           state.entries[hIdx].isRunning {
+            let armed = RingGeometry.isFlingQuitDistance(at: canvasPoint, layout: layout)
+            if state.isFlingQuitArmed != armed {
+                state.isFlingQuitArmed = armed
+            }
+        } else if state.isFlingQuitArmed {
+            state.isFlingQuitArmed = false
         }
     }
 
     // MARK: - Hide
 
     func hide(switchHoveredIfEnabled: Bool) {
-        // Perform one final synchronous pointer sample right at key release so ultra-fast flicks never lag!
         if activePresentation == .ring && switchHoveredIfEnabled {
             sampleRingPointerNow()
         }
         stopRingMouseMonitors()
+        windowExpandDwellWorkItem?.cancel()
+        windowExpandDwellWorkItem = nil
 
-        if switchHoveredIfEnabled, let entry = state.activeEntry {
-            activate(entry: entry, triggerLabel: activeTriggerLabel)
+        if switchHoveredIfEnabled {
+            if state.isFlingQuitArmed, let entry = state.activeEntry {
+                _ = executeQuickAction(.quit, on: entry, refreshBar: false)
+            } else if let win = state.activeWindow, let expEntry = state.expandedEntry {
+                activateWindow(win, entry: expEntry, triggerLabel: activeTriggerLabel)
+            } else if let entry = state.activeEntry {
+                activate(entry: entry, triggerLabel: activeTriggerLabel)
+            }
         }
 
         state.hoveredIndex = nil
         state.selectedIndex = nil
+        state.expandedAppIndex = nil
+        state.expandedWindows = []
+        state.selectedWindowIndex = nil
+        state.isFlingQuitArmed = false
         state.pendingPrefix = ""
         state.pendingCountdownSeconds = 0.0
 
@@ -331,7 +488,7 @@ final class OverlayPanelController {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.015, execute: work)
     }
 
-    // MARK: - Shortcut & Prefix Helpers
+    // MARK: - Shortcut, Prefix & Quick Actions Helpers
 
     func updatePendingPrefix(_ prefix: String, countdownSeconds: Double) {
         state.pendingPrefix = prefix
@@ -354,6 +511,16 @@ final class OverlayPanelController {
 
     @discardableResult
     func triggerShortcutKey(_ key: String, triggerLabel: String) -> Bool {
+        if key.hasPrefix("WIN:"),
+           let expEntry = state.expandedEntry {
+            let winKey = String(key.dropFirst(4))
+            if let win = state.expandedWindows.first(where: { $0.shortcutKey == winKey }) {
+                activateWindow(win, entry: expEntry, triggerLabel: triggerLabel)
+                return true
+            }
+            return false
+        }
+
         let upper = key.uppercased()
         guard let entry = state.entries.first(where: { $0.shortcutKey.uppercased() == upper }) else {
             return false
@@ -363,6 +530,16 @@ final class OverlayPanelController {
     }
 
     func moveSelection(delta: Int) {
+        if hasExpandedWindows, !state.expandedWindows.isEmpty {
+            let count = state.expandedWindows.count
+            if let cur = state.selectedWindowIndex {
+                state.selectedWindowIndex = (cur + delta + count) % count
+            } else {
+                state.selectedWindowIndex = delta >= 0 ? 0 : (count - 1)
+            }
+            return
+        }
+
         guard !state.entries.isEmpty else { return }
         if let current = state.selectedIndex ?? state.hoveredIndex {
             let next = (current + delta + state.entries.count) % state.entries.count
@@ -375,8 +552,44 @@ final class OverlayPanelController {
 
     @discardableResult
     func activateSelectedEntry(triggerLabel: String) -> Bool {
+        if let win = state.activeWindow, let expEntry = state.expandedEntry {
+            activateWindow(win, entry: expEntry, triggerLabel: triggerLabel)
+            return true
+        }
         guard let entry = state.activeEntry else { return false }
         activate(entry: entry, triggerLabel: triggerLabel)
+        return true
+    }
+
+    @discardableResult
+    func performQuickActionOnSelection(_ action: QuickAppAction) -> Bool {
+        guard let entry = state.activeEntry else { return false }
+        return executeQuickAction(action, on: entry, refreshBar: true)
+    }
+
+    @discardableResult
+    private func executeQuickAction(_ action: QuickAppAction, on entry: ResolvedAppEntry, refreshBar: Bool = true) -> Bool {
+        let feedback = AppActivator.performQuickAction(action, entry: entry)
+        if SettingsStore.shared.config.showToastFeedback {
+            showToast(feedback)
+        }
+        if refreshBar && action == .quit, let profile = activeProfileSnapshot {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
+                guard let self = self, self.isVisible else { return }
+                self.state.entries = SettingsStore.shared.resolveEntries(for: profile)
+                if let layout = self.activeRingLayout, self.activePresentation == .ring {
+                    let newLayout = RingGeometry.computeLayout(
+                        count: self.state.entries.count,
+                        userScale: CGFloat(self.state.appearance.ringScale),
+                        singleRingLimit: self.state.appearance.ringSingleMaxCount
+                    )
+                    if newLayout.count != layout.count {
+                        self.activeRingLayout = newLayout
+                        self.activeRingSlots = RingGeometry.slots(for: newLayout)
+                    }
+                }
+            }
+        }
         return true
     }
 
@@ -391,6 +604,13 @@ final class OverlayPanelController {
         if store.config.showToastFeedback && (feedback.hasPrefix("已隐藏") || feedback.hasPrefix("已最小化")) {
             showToast(feedback)
         }
+    }
+
+    private func activateWindow(_ win: AppWindowItem, entry: ResolvedAppEntry, triggerLabel: String) {
+        let store = SettingsStore.shared
+        let label = triggerLabel.isEmpty ? "窗口直达" : triggerLabel
+        _ = AppActivator.activateWindow(win, entry: entry)
+        store.recordSwitch(to: entry, triggerLabel: label)
     }
 
     // MARK: - Subtle Floating Toast

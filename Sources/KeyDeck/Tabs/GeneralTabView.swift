@@ -2,10 +2,27 @@ import SwiftUI
 
 struct GeneralTabView: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject var cloudSync = CloudSyncManager.shared
     let onPreviewOverlay: (SwitcherPresentation) -> Void
     let onMenuBarVisibilityChanged: (Bool) -> Void
 
     @State private var showResetConfirm = false
+    @State private var backupNotice: String? = nil
+
+    private var syncStatusSubtitle: String {
+        if !cloudSync.isCloudDriveAvailable {
+            return "未检测到 iCloud Drive，请在系统设置登录 Apple ID 并开启 iCloud 云盘"
+        }
+        if store.config.iCloudSyncEnabled {
+            if let ts = cloudSync.lastSyncedAt {
+                let fmt = DateFormatter()
+                fmt.dateFormat = "HH:mm:ss"
+                return "\(cloudSync.statusText) · 最近同步 \(fmt.string(from: ts))"
+            }
+            return cloudSync.statusText
+        }
+        return "开启后自动将触发键、外观、静默列表与场景配置同步至 iCloud Drive/KeyDeck"
+    }
 
     var body: some View {
         ScrollView {
@@ -89,9 +106,64 @@ struct GeneralTabView: View {
                     KDCardDivider()
                     KDToggleRow(
                         title: "操作状态轻提示",
-                        subtitle: "执行隐藏、最小化或暂停切换时，在屏幕上方显示简短提示",
+                        subtitle: "执行隐藏、最小化、退出或暂停切换时，在屏幕上方显示简短提示",
                         isOn: $store.config.showToastFeedback
                     )
+                }
+
+                // iCloud Drive Sync & JSON Backup
+                KDSettingsCard("iCloud 同步与配置备份") {
+                    KDToggleRow(
+                        title: "使用 iCloud Drive 同步偏好配置",
+                        subtitle: syncStatusSubtitle,
+                        isOn: Binding(
+                            get: { store.config.iCloudSyncEnabled },
+                            set: { store.setICloudSyncEnabled($0) }
+                        ),
+                        disabled: !cloudSync.isCloudDriveAvailable
+                    )
+                    KDCardDivider()
+                    KDControlRow(
+                        title: "云端同步与本地导入导出",
+                        subtitle: backupNotice ?? "支持多台 Mac 间自动同步，或手动导出 JSON 配置文件备份迁移"
+                    ) {
+                        HStack(spacing: 8) {
+                            if store.config.iCloudSyncEnabled {
+                                Button("立即同步") {
+                                    cloudSync.syncNow(with: store)
+                                    backupNotice = cloudSync.statusText
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("云端目录") {
+                                    cloudSync.revealCloudFolderInFinder()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            Button("导出…") {
+                                if let msg = cloudSync.exportConfigWithPanel(store.config) {
+                                    backupNotice = msg
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("导入…") {
+                                if let imported = cloudSync.importConfigWithPanel() {
+                                    var merged = imported
+                                    merged.launchAtLogin = store.config.launchAtLogin
+                                    store.config = merged
+                                    onMenuBarVisibilityChanged(merged.showMenuBarIcon)
+                                    backupNotice = "已成功导入配置并生效"
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
                 }
 
                 // Active Status Overview

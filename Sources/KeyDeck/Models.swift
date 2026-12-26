@@ -23,6 +23,22 @@ enum SwitcherPresentation: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Quick App Actions (Opt-In)
+
+enum QuickAppAction: String, CaseIterable {
+    case quit
+    case hide
+    case minimize
+
+    var label: String {
+        switch self {
+        case .quit: return "退出"
+        case .hide: return "隐藏"
+        case .minimize: return "最小化"
+        }
+    }
+}
+
 // MARK: - Trigger Models
 
 enum TriggerMode: String, Codable, CaseIterable, Identifiable {
@@ -208,9 +224,34 @@ enum ShortcutLayoutStyle: String, Codable, CaseIterable, Identifiable {
         case .classicMixed:
             return "前 10 个应用使用数字 1–9、0，第 11 个起使用键盘上排字母 Q–P，单键直达。"
         case .numericSequence:
-            return "连续按 1–9、10–19、20… 编号；无歧义数字即时触发，连续快按两位数字（如 1→2）直达 12 号应用。"
+            return "连续按 1–9、10–19、20… 编号；无歧义数字即时触发，连续快按两位数字（如 1→5）直达 15 号应用。"
         case .customSequence:
             return "按个人习惯自定义每个位置的单键字母或数字序列。"
+        }
+    }
+}
+
+// MARK: - Multi-Digit Numeric Disambiguation Mode
+
+enum NumericDisambiguationMode: String, Codable, CaseIterable, Identifiable {
+    case countdown
+    case waitUntilConfirmed
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .countdown: return "倒计时自动确认"
+        case .waitUntilConfirmed: return "持续等待确认"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .countdown:
+            return "按下可能存在两位编号的首位数字（如 1）后，高亮所有候选并开始倒计时；倒计时内继续按第二位直达两位数，按空格/回车或松开修饰键可立即确认单位数。"
+        case .waitUntilConfirmed:
+            return "按下存在两位候选的首位数字后，高亮所有候选并保持等待（不会误超时）；继续按第二位直达两位数，按空格/回车或松开修饰键确认单位数，按 Esc/退格取消。"
         }
     }
 }
@@ -240,31 +281,6 @@ enum FrontmostAppAction: String, Codable, CaseIterable, Identifiable {
             return "将当前最前窗口收起至程序坞；再次选择该应用时自动展开并置顶唤醒。"
         case .doNothing:
             return "目标应用已在前台时不执行隐藏或最小化操作。"
-        }
-    }
-}
-
-// MARK: - Multi-Digit Numeric Disambiguation Mode
-
-enum NumericDisambiguationMode: String, Codable, CaseIterable, Identifiable {
-    case countdown
-    case waitUntilConfirmed
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .countdown: return "倒计时自动确认"
-        case .waitUntilConfirmed: return "持续等待确认"
-        }
-    }
-
-    var description: String {
-        switch self {
-        case .countdown:
-            return "按下可能存在两位编号的首位数字（如 1）后，高亮所有候选并开始倒计时；倒计时内继续按第二位直达两位数，按空格/回车或松开修饰键可立即确认单位数。"
-        case .waitUntilConfirmed:
-            return "按下存在两位候选的首位数字后，高亮所有候选并保持等待（不会误超时）；继续按第二位直达两位数，按空格/回车或松开修饰键确认单位数，按 Esc/退格取消。"
         }
     }
 }
@@ -352,7 +368,7 @@ struct AppearanceSettings: Codable, Equatable {
     // 环形轮盘
     var ringAnchor: RingAnchorMode = .cursor
     var ringScale: Double = 1.0               // 0.70...1.50
-    var ringSingleMaxCount: Int = 12          // 8, 10, 12 (exceeding switches to dual concentric rings)
+    var ringSingleMaxCount: Int = 12          // 8, 10, 12
     var ringShowShortcutBadges: Bool = true
     var ringSelectOnRelease: Bool = true
 
@@ -390,7 +406,7 @@ struct AppearanceSettings: Codable, Equatable {
     static let defaultValue = AppearanceSettings()
 }
 
-// MARK: - Apps & Profiles
+// MARK: - Apps & Profiles (Dock, Switcher, Hybrid Pinned+Dynamic, Custom Scene Sets)
 
 struct AppItemRef: Codable, Identifiable, Equatable, Hashable {
     var id: String { bundleIdentifier ?? path }
@@ -411,26 +427,79 @@ struct SilentModeApp: Codable, Identifiable, Equatable {
 enum ProfileKind: String, Codable {
     case dock
     case switcher
-    case custom
+    case hybrid   // Pinned muscle-memory slots first + dynamic MRU running apps trailing!
+    case custom   // Scene / Workspace fixed app collection
 }
 
 struct AppProfile: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
     var kind: ProfileKind
+    var iconSymbol: String? = nil
     var includeFinderFirst: Bool = true
     var excludeNotRunning: Bool = false
     var shortcutLayout: ShortcutLayoutStyle = .classicMixed
     var shortcutSequence: String = KeyCodeMap.defaultSequence
     var maxItems: Int = 20
+    var pinnedApps: [AppItemRef] = []
     var customApps: [AppItemRef] = []
     var excludedApps: [AppItemRef] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, iconSymbol, includeFinderFirst, excludeNotRunning
+        case shortcutLayout, shortcutSequence, maxItems, pinnedApps, customApps, excludedApps
+    }
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        kind: ProfileKind,
+        iconSymbol: String? = nil,
+        includeFinderFirst: Bool = true,
+        excludeNotRunning: Bool = false,
+        shortcutLayout: ShortcutLayoutStyle = .classicMixed,
+        shortcutSequence: String = KeyCodeMap.defaultSequence,
+        maxItems: Int = 20,
+        pinnedApps: [AppItemRef] = [],
+        customApps: [AppItemRef] = [],
+        excludedApps: [AppItemRef] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.iconSymbol = iconSymbol
+        self.includeFinderFirst = includeFinderFirst
+        self.excludeNotRunning = excludeNotRunning
+        self.shortcutLayout = shortcutLayout
+        self.shortcutSequence = shortcutSequence
+        self.maxItems = maxItems
+        self.pinnedApps = pinnedApps
+        self.customApps = customApps
+        self.excludedApps = excludedApps
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(ProfileKind.self, forKey: .kind)
+        iconSymbol = try c.decodeIfPresent(String.self, forKey: .iconSymbol)
+        includeFinderFirst = try c.decodeIfPresent(Bool.self, forKey: .includeFinderFirst) ?? true
+        excludeNotRunning = try c.decodeIfPresent(Bool.self, forKey: .excludeNotRunning) ?? false
+        shortcutLayout = try c.decodeIfPresent(ShortcutLayoutStyle.self, forKey: .shortcutLayout) ?? .classicMixed
+        shortcutSequence = try c.decodeIfPresent(String.self, forKey: .shortcutSequence) ?? KeyCodeMap.defaultSequence
+        maxItems = try c.decodeIfPresent(Int.self, forKey: .maxItems) ?? 20
+        pinnedApps = try c.decodeIfPresent([AppItemRef].self, forKey: .pinnedApps) ?? []
+        customApps = try c.decodeIfPresent([AppItemRef].self, forKey: .customApps) ?? []
+        excludedApps = try c.decodeIfPresent([AppItemRef].self, forKey: .excludedApps) ?? []
+    }
 
     static func defaultDockProfile() -> AppProfile {
         AppProfile(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
             name: "程序坞",
             kind: .dock,
+            iconSymbol: "dock.rectangle",
             includeFinderFirst: true,
             excludeNotRunning: false,
             shortcutLayout: .classicMixed,
@@ -444,6 +513,7 @@ struct AppProfile: Codable, Identifiable, Equatable {
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
             name: "切换器",
             kind: .switcher,
+            iconSymbol: "rectangle.stack",
             includeFinderFirst: true,
             excludeNotRunning: false,
             shortcutLayout: .classicMixed,
@@ -452,11 +522,29 @@ struct AppProfile: Codable, Identifiable, Equatable {
         )
     }
 
+    static func defaultHybridProfile() -> AppProfile {
+        AppProfile(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000004")!,
+            name: "固定 + 动态",
+            kind: .hybrid,
+            iconSymbol: "pin.circle",
+            includeFinderFirst: false,
+            excludeNotRunning: false,
+            shortcutLayout: .classicMixed,
+            shortcutSequence: KeyCodeMap.defaultSequence,
+            maxItems: 20,
+            pinnedApps: [
+                AppItemRef(name: "Finder", path: "/System/Library/CoreServices/Finder.app", bundleIdentifier: "com.apple.finder")
+            ]
+        )
+    }
+
     static func defaultCustomProfile() -> AppProfile {
         AppProfile(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!,
-            name: "自定义配置 1",
+            name: "工作场景 1",
             kind: .custom,
+            iconSymbol: "square.grid.2x2",
             includeFinderFirst: false,
             excludeNotRunning: false,
             shortcutLayout: .classicMixed,
@@ -497,17 +585,19 @@ struct UsageStats: Codable, Equatable {
 // MARK: - Persisted Configuration Root
 
 struct AppConfig: Codable, Equatable {
-    // General
+    // General & Sync
     var showMenuBarIcon: Bool = true
     var launchAtLogin: Bool = false
     var showToastFeedback: Bool = true
+    var iCloudSyncEnabled: Bool = false
+    var configUpdatedAt: Date = Date()
 
-    // Advanced - Display timing
+    // Display timing
     var displayScreen: DisplayScreenOption = .active
-    var showDelaySeconds: Double = 0.2         // 0...2.0, > 2.0 means "从不"
-    var autoHideSeconds: Double = 0.0          // 0 means "从不", 0.5...4.0
+    var showDelaySeconds: Double = 0.2
+    var autoHideSeconds: Double = 0.0
 
-    // Triggers (Each trigger targets either 切换条 or 环形轮盘; a presentation is active iff at least one trigger is enabled for it!)
+    // Triggers
     var primaryTrigger: TriggerBinding = TriggerBinding(
         id: UUID(uuidString: "10000000-0000-0000-0000-000000000001")!,
         mode: .hold,
@@ -566,10 +656,14 @@ struct AppConfig: Codable, Equatable {
     var multiDigitTimeoutMs: Double = 650.0
     var doubleTapPrimaryTogglesPause: Bool = false
 
-    // Activation policy
+    // Activation & Multi-Window & Optional Quick Actions
     var frontmostAction: FrontmostAppAction = .hideApp
     var switchHoveredOnRelease: Bool = false
     var allowArrowKeyNavigation: Bool = true
+    var enableMultiWindowExpand: Bool = true
+    var multiWindowHoverDelayMs: Double = 320.0
+    var enableQuickActions: Bool = false         // Opt-in: Q quit / H hide / M minimize
+    var enableRingFlingToQuit: Bool = false      // Opt-in: fling pointer far outside ring to quit
 
     // Appearance
     var appearance: AppearanceSettings = .defaultValue
@@ -581,16 +675,18 @@ struct AppConfig: Codable, Equatable {
     var profiles: [AppProfile] = [
         .defaultDockProfile(),
         .defaultSwitcherProfile(),
+        .defaultHybridProfile(),
         .defaultCustomProfile()
     ]
     var activeProfileID: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
 
     enum CodingKeys: String, CodingKey {
-        case showMenuBarIcon, launchAtLogin, showToastFeedback
+        case showMenuBarIcon, launchAtLogin, showToastFeedback, iCloudSyncEnabled, configUpdatedAt
         case displayScreen, showDelaySeconds, autoHideSeconds
         case primaryTrigger, extraTriggers
         case doubleTapIntervalMs, maxTapDurationMs, numericDisambiguationMode, multiDigitTimeoutMs, doubleTapPrimaryTogglesPause
         case frontmostAction, switchHoveredOnRelease, allowArrowKeyNavigation
+        case enableMultiWindowExpand, multiWindowHoverDelayMs, enableQuickActions, enableRingFlingToQuit
         case appearance, silentModeApps, profiles, activeProfileID
     }
 
@@ -602,6 +698,8 @@ struct AppConfig: Codable, Equatable {
         showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? d.showMenuBarIcon
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         showToastFeedback = try c.decodeIfPresent(Bool.self, forKey: .showToastFeedback) ?? d.showToastFeedback
+        iCloudSyncEnabled = try c.decodeIfPresent(Bool.self, forKey: .iCloudSyncEnabled) ?? d.iCloudSyncEnabled
+        configUpdatedAt = try c.decodeIfPresent(Date.self, forKey: .configUpdatedAt) ?? d.configUpdatedAt
         displayScreen = try c.decodeIfPresent(DisplayScreenOption.self, forKey: .displayScreen) ?? d.displayScreen
         showDelaySeconds = try c.decodeIfPresent(Double.self, forKey: .showDelaySeconds) ?? d.showDelaySeconds
         autoHideSeconds = try c.decodeIfPresent(Double.self, forKey: .autoHideSeconds) ?? d.autoHideSeconds
@@ -615,6 +713,10 @@ struct AppConfig: Codable, Equatable {
         frontmostAction = try c.decodeIfPresent(FrontmostAppAction.self, forKey: .frontmostAction) ?? d.frontmostAction
         switchHoveredOnRelease = try c.decodeIfPresent(Bool.self, forKey: .switchHoveredOnRelease) ?? d.switchHoveredOnRelease
         allowArrowKeyNavigation = try c.decodeIfPresent(Bool.self, forKey: .allowArrowKeyNavigation) ?? d.allowArrowKeyNavigation
+        enableMultiWindowExpand = try c.decodeIfPresent(Bool.self, forKey: .enableMultiWindowExpand) ?? d.enableMultiWindowExpand
+        multiWindowHoverDelayMs = try c.decodeIfPresent(Double.self, forKey: .multiWindowHoverDelayMs) ?? d.multiWindowHoverDelayMs
+        enableQuickActions = try c.decodeIfPresent(Bool.self, forKey: .enableQuickActions) ?? d.enableQuickActions
+        enableRingFlingToQuit = try c.decodeIfPresent(Bool.self, forKey: .enableRingFlingToQuit) ?? d.enableRingFlingToQuit
         appearance = try c.decodeIfPresent(AppearanceSettings.self, forKey: .appearance) ?? d.appearance
         silentModeApps = try c.decodeIfPresent([SilentModeApp].self, forKey: .silentModeApps) ?? d.silentModeApps
         profiles = try c.decodeIfPresent([AppProfile].self, forKey: .profiles) ?? d.profiles
@@ -622,7 +724,7 @@ struct AppConfig: Codable, Equatable {
     }
 }
 
-// MARK: - Runtime Resolved App Entry
+// MARK: - Runtime Resolved App & Window Entries
 
 struct ResolvedAppEntry: Identifiable, Equatable {
     let id: String
@@ -632,4 +734,15 @@ struct ResolvedAppEntry: Identifiable, Equatable {
     let shortcutKey: String
     let isRunning: Bool
     let isFrontmost: Bool
+    var isPinned: Bool = false
+}
+
+struct AppWindowItem: Identifiable, Equatable {
+    let id: String
+    let pid: pid_t
+    let windowIndex: Int
+    let title: String
+    let isMinimized: Bool
+    let isMain: Bool
+    let shortcutKey: String
 }

@@ -32,7 +32,7 @@ struct ProfilesTabView: View {
             // Left Profile List Sidebar
             VStack(spacing: 8) {
                 VStack(spacing: 0) {
-                    Text("配置模式")
+                    Text("配置与场景")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -47,8 +47,9 @@ struct ProfilesTabView: View {
                             ForEach(store.config.profiles) { profile in
                                 let isSelected = (profile.id == effectiveSelectedID)
                                 let isDefault = (profile.id == store.config.activeProfileID)
+                                let boundCount = store.triggersBound(to: profile.id).count
                                 HStack(spacing: 8) {
-                                    Image(systemName: iconForKind(profile.kind))
+                                    Image(systemName: profile.iconSymbol ?? iconForKind(profile.kind))
                                         .font(.system(size: 12.5))
                                         .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                                         .frame(width: 16)
@@ -63,6 +64,11 @@ struct ProfilesTabView: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                    } else if boundCount > 0 {
+                                        Image(systemName: "bolt.fill")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.orange)
+                                            .help("已绑定 \(boundCount) 个独立触发键")
                                     }
                                 }
                                 .padding(.horizontal, 10)
@@ -86,17 +92,58 @@ struct ProfilesTabView: View {
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                 )
 
-                // Sidebar Bottom Buttons
+                // Sidebar Bottom Buttons (Includes Scene Templates!)
                 HStack(spacing: 6) {
-                    Button {
-                        let created = store.addCustomProfile()
-                        selectedProfileID = created.id
+                    Menu {
+                        Button("新建空白工作场景") {
+                            let created = store.addCustomProfile()
+                            selectedProfileID = created.id
+                        }
+                        Button("从当前运行应用创建场景") {
+                            let created = store.addCustomProfile(
+                                name: "当前工作场景",
+                                kind: .custom,
+                                iconSymbol: "sparkles.rectangle.stack",
+                                apps: store.runningAppRefs()
+                            )
+                            selectedProfileID = created.id
+                        }
+                        Divider()
+                        Button("创建「编码工作台」模板") {
+                            let created = store.addCustomProfile(
+                                name: "编码工作台",
+                                kind: .custom,
+                                iconSymbol: "chevron.left.forwardslash.chevron.right",
+                                apps: detectedCodingApps()
+                            )
+                            selectedProfileID = created.id
+                        }
+                        Button("创建「办公沟通」模板") {
+                            let created = store.addCustomProfile(
+                                name: "办公沟通",
+                                kind: .custom,
+                                iconSymbol: "briefcase",
+                                apps: detectedOfficeApps()
+                            )
+                            selectedProfileID = created.id
+                        }
+                        Divider()
+                        Button("新建「固定 + 动态」混合配置") {
+                            let created = store.addCustomProfile(
+                                name: "固定 + 动态（自定义）",
+                                kind: .hybrid,
+                                iconSymbol: "pin.circle",
+                                apps: Array(store.runningAppRefs().prefix(4))
+                            )
+                            selectedProfileID = created.id
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .frame(width: 20, height: 18)
                     }
-                    .buttonStyle(.bordered)
-                    .help("新建自定义配置")
+                    .menuStyle(.borderedButton)
+                    .frame(width: 36)
+                    .help("新建场景或混合配置")
 
                     Button {
                         let idToDelete = effectiveSelectedID
@@ -107,14 +154,14 @@ struct ProfilesTabView: View {
                             .frame(width: 20, height: 18)
                     }
                     .buttonStyle(.bordered)
-                    .disabled(store.profile(for: effectiveSelectedID).kind != .custom)
+                    .disabled(!canDeleteSelectedProfile)
                     .help("删除所选自定义配置")
 
                     Menu {
                         Button("设为默认激活配置") {
                             store.config.activeProfileID = effectiveSelectedID
                         }
-                        Button("复制当前配置为自定义") {
+                        Button("复制当前配置为工作场景") {
                             let copy = store.duplicateProfile(store.profile(for: effectiveSelectedID))
                             selectedProfileID = copy.id
                         }
@@ -128,7 +175,7 @@ struct ProfilesTabView: View {
                     Spacer()
                 }
             }
-            .frame(width: 182)
+            .frame(width: 186)
 
             // Right Detail Area
             if let profileBinding = bindingForSelectedProfile() {
@@ -169,14 +216,66 @@ struct ProfilesTabView: View {
         .padding(.vertical, 18)
     }
 
+    private var canDeleteSelectedProfile: Bool {
+        let p = store.profile(for: effectiveSelectedID)
+        if p.kind == .custom { return true }
+        if p.kind == .hybrid {
+            return store.config.profiles.filter { $0.kind == .hybrid }.count > 1
+        }
+        return false
+    }
+
     private func iconForKind(_ kind: ProfileKind) -> String {
         switch kind {
         case .dock: return "dock.rectangle"
         case .switcher: return "rectangle.stack"
-        case .custom: return "star.square.on.square"
+        case .hybrid: return "pin.circle"
+        case .custom: return "square.grid.2x2"
+        }
+    }
+
+    private func detectedCodingApps() -> [AppItemRef] {
+        let paths = [
+            "/Applications/Visual Studio Code.app",
+            "/Applications/Cursor.app",
+            "/Applications/Xcode.app",
+            "/Applications/iTerm.app",
+            "/Applications/Ghostty.app",
+            "/Applications/WezTerm.app",
+            "/System/Applications/Utilities/Terminal.app",
+            "/Applications/Google Chrome.app",
+            "/Applications/Safari.app"
+        ]
+        return resolveExistingApps(paths)
+    }
+
+    private func detectedOfficeApps() -> [AppItemRef] {
+        let paths = [
+            "/Applications/WeChat.app",
+            "/Applications/Feishu.app",
+            "/Applications/Lark.app",
+            "/Applications/Slack.app",
+            "/System/Applications/Mail.app",
+            "/System/Applications/Notes.app",
+            "/System/Applications/Calendar.app",
+            "/Applications/Notion.app",
+            "/Applications/Obsidian.app"
+        ]
+        return resolveExistingApps(paths)
+    }
+
+    private func resolveExistingApps(_ paths: [String]) -> [AppItemRef] {
+        paths.compactMap { path in
+            guard FileManager.default.fileExists(atPath: path) else { return nil }
+            let url = URL(fileURLWithPath: path)
+            let name = FileManager.default.displayName(atPath: path)
+            let clean = name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+            return AppItemRef(name: clean, path: path, bundleIdentifier: Bundle(url: url)?.bundleIdentifier)
         }
     }
 }
+
+// MARK: - Profile General Detail View
 
 private struct ProfileGeneralDetailView: View {
     @ObservedObject var store: SettingsStore
@@ -191,9 +290,12 @@ private struct ProfileGeneralDetailView: View {
         case .numericSequence:
             return ["1", "2", "…", "9", "10", "11", "…", "19", "20"]
         case .customSequence:
-            let chars = Array(KeyCodeMap.sanitizeSequence(profile.shortcutSequence)).prefix(9).map { String($0) }
-            return chars
+            return Array(KeyCodeMap.sanitizeSequence(profile.shortcutSequence)).prefix(9).map { String($0) }
         }
+    }
+
+    private var boundTriggers: [TriggerBinding] {
+        store.triggersBound(to: profile.id)
     }
 
     var body: some View {
@@ -203,7 +305,7 @@ private struct ProfileGeneralDetailView: View {
                 KDSettingsCard {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
-                            if profile.kind == .custom {
+                            if profile.kind == .custom || profile.kind == .hybrid {
                                 TextField("配置名称", text: $profile.name)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(maxWidth: 220)
@@ -229,7 +331,38 @@ private struct ProfileGeneralDetailView: View {
                     .padding(14)
                 }
 
-                // Shortcut Layout Selection (Classic Mixed vs Pure Numeric 1-9, 10-19, 20...!)
+                // Dedicated Scene Trigger Quick-Bind
+                KDSettingsCard("独立触发键绑定") {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            Text(boundTriggers.isEmpty ? "尚未绑定专属触发键" : "已绑定触发键")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text(
+                                boundTriggers.isEmpty
+                                    ? "可为此配置单独绑定按住或双击按键，实现不同工作场景一键呼出"
+                                    : boundTriggers.map { "\($0.presentation.displayName)：\($0.fullDisplayString)" }.joined(separator: "  ·  ")
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Menu("绑定按键") {
+                            Button("绑定至「切换条」触发键（双击 ⌥）") {
+                                store.bindNewTrigger(to: profile.id, presentation: .bar, mode: .doubleTapToggle, modifiers: [.option])
+                            }
+                            Button("绑定至「环形轮盘」触发键（双击 ⌃）") {
+                                store.bindNewTrigger(to: profile.id, presentation: .ring, mode: .doubleTapToggle, modifiers: [.control])
+                            }
+                        }
+                        .menuStyle(.borderedButton)
+                        .controlSize(.small)
+                        .frame(width: 92)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
+
+                // Shortcut Layout Selection
                 KDSettingsCard(
                     "快捷键排列方式",
                     footer: profile.shortcutLayout.description
@@ -274,7 +407,6 @@ private struct ProfileGeneralDetailView: View {
 
                     KDCardDivider()
 
-                    // Visual Keycap Sequence Preview Strip
                     HStack(spacing: 6) {
                         Text("排布预览")
                             .font(.system(size: 12))
@@ -305,9 +437,9 @@ private struct ProfileGeneralDetailView: View {
 
                 // Behavior Options
                 KDSettingsCard("列表规则") {
-                    if profile.kind != .custom {
+                    if profile.kind == .dock || profile.kind == .switcher {
                         KDToggleRow(
-                            title: "将 Finder 作为第一个 App",
+                            title: "将 Finder 作为第一个应用",
                             isOn: $profile.includeFinderFirst
                         )
                         KDCardDivider()
@@ -315,99 +447,40 @@ private struct ProfileGeneralDetailView: View {
                     if profile.kind != .switcher {
                         KDToggleRow(
                             title: "仅显示正在运行的应用",
-                            subtitle: "隐藏尚未启动的应用图标",
+                            subtitle: profile.kind == .hybrid
+                                ? "固定槽位始终保留，仅过滤尾随列表"
+                                : "隐藏尚未启动的应用图标",
                             isOn: $profile.excludeNotRunning
                         )
                         KDCardDivider()
                     }
                     KDControlRow(
                         title: "最大显示应用数量",
-                        subtitle: "推荐 15–20 个，保证单行优雅排布"
+                        subtitle: "推荐 12–20 个，兼顾单屏展示效率与识别速度"
                     ) {
-                        Stepper("\(profile.maxItems) 个", value: $profile.maxItems, in: 6...30)
+                        Stepper("\(profile.maxItems) 个", value: $profile.maxItems, in: 6...24)
                             .frame(width: 110, alignment: .trailing)
                     }
                 }
 
-                // Custom Profile App List Editor
+                // Pinned Muscle-Memory Slots Editor (for .hybrid)
+                if profile.kind == .hybrid {
+                    AppRefListEditorCard(
+                        title: "固定前排槽位（肌肉记忆 · \(profile.pinnedApps.count) 个）",
+                        emptyHint: "添加到这里的应用将永远固定在 1、2、3… 前排位置，后续槽位按最近使用动态补全。",
+                        items: $profile.pinnedApps,
+                        runningAppsProvider: { store.runningAppRefs() }
+                    )
+                }
+
+                // Custom Scene App List Editor (for .custom)
                 if profile.kind == .custom {
-                    KDSettingsCard("自定义应用列表（\(profile.customApps.count) 个）") {
-                        if profile.customApps.isEmpty {
-                            Text("暂未添加应用，点击下方按钮添加常用 App。")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .padding(14)
-                        } else {
-                            ForEach(Array(profile.customApps.enumerated()), id: \.element.id) { idx, item in
-                                HStack(spacing: 10) {
-                                    Image(nsImage: IconCache.shared.icon(for: item.path))
-                                        .resizable()
-                                        .frame(width: 24, height: 24)
-                                    Text(item.name)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                    Spacer()
-                                    TextField("自动", text: Binding(
-                                        get: { profile.customApps[idx].customKey ?? "" },
-                                        set: { newVal in
-                                            let trimmed = newVal.trimmingCharacters(in: .whitespaces).uppercased()
-                                            profile.customApps[idx].customKey = trimmed.isEmpty ? nil : String(trimmed.prefix(2))
-                                        }
-                                    ))
-                                    .textFieldStyle(.roundedBorder)
-                                    .multilineTextAlignment(.center)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .frame(width: 48)
-                                    .help("自定义该应用专属按键（留空则按序号自动分配）")
-
-                                    Button {
-                                        guard idx > 0 else { return }
-                                        profile.customApps.swapAt(idx, idx - 1)
-                                    } label: {
-                                        Image(systemName: "chevron.up")
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(idx == 0)
-
-                                    Button {
-                                        guard idx + 1 < profile.customApps.count else { return }
-                                        profile.customApps.swapAt(idx, idx + 1)
-                                    } label: {
-                                        Image(systemName: "chevron.down")
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(idx + 1 >= profile.customApps.count)
-
-                                    Button {
-                                        profile.customApps.remove(at: idx)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                KDCardDivider()
-                            }
-                        }
-
-                        HStack {
-                            Button {
-                                let picked = AppActivator.pickApplications(multiple: true)
-                                for app in picked {
-                                    if !profile.customApps.contains(where: { $0.path == app.path }) {
-                                        profile.customApps.append(app)
-                                    }
-                                }
-                            } label: {
-                                Label("添加应用…", systemImage: "plus")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            Spacer()
-                        }
-                        .padding(12)
-                    }
+                    AppRefListEditorCard(
+                        title: "场景应用列表（\(profile.customApps.count) 个）",
+                        emptyHint: "添加属于此工作场景的常用应用，可自定义顺序与专属快捷键。",
+                        items: $profile.customApps,
+                        runningAppsProvider: { store.runningAppRefs() }
+                    )
                 }
             }
         }
@@ -416,14 +489,127 @@ private struct ProfileGeneralDetailView: View {
     private func descriptionForKind(_ kind: ProfileKind) -> String {
         switch kind {
         case .dock:
-            return "与系统程序坞（Dock）中常驻的 App 顺序保持一致。"
+            return "与系统程序坞中常驻的应用顺序保持一致。"
         case .switcher:
-            return "与系统应用切换器（⌘ + Tab）保持一致，按最近使用顺序动态排列。"
+            return "按最近使用顺序动态排列当前正在运行的应用。"
+        case .hybrid:
+            return "前排槽位永久固定为核心应用，其余位置由最近运行的动态应用自动填充。"
         case .custom:
-            return "自由挑选专属应用列表并指定固定顺序或自定义按键。"
+            return "面向特定工作流的应用集合，可单独绑定独立触发键一键切换。"
         }
     }
 }
+
+// MARK: - Reusable Ordered App List Editor (Used by Hybrid Pinned Slots & Custom Scene Sets)
+
+private struct AppRefListEditorCard: View {
+    let title: String
+    let emptyHint: String
+    @Binding var items: [AppItemRef]
+    let runningAppsProvider: () -> [AppItemRef]
+
+    var body: some View {
+        KDSettingsCard(title) {
+            if items.isEmpty {
+                Text(emptyHint)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(14)
+            } else {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    HStack(spacing: 10) {
+                        Text("\(idx + 1)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, alignment: .trailing)
+
+                        Image(nsImage: IconCache.shared.icon(for: item.path))
+                            .resizable()
+                            .frame(width: 24, height: 24)
+                        Text(item.name)
+                            .font(.system(size: 12.5, weight: .medium))
+                        Spacer()
+                        TextField("自动", text: Binding(
+                            get: { items[idx].customKey ?? "" },
+                            set: { newVal in
+                                let trimmed = newVal.trimmingCharacters(in: .whitespaces).uppercased()
+                                items[idx].customKey = trimmed.isEmpty ? nil : String(trimmed.prefix(2))
+                            }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.center)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(width: 48)
+                        .help("自定义该应用专属按键（留空按序号自动分配）")
+
+                        Button {
+                            guard idx > 0 else { return }
+                            items.swapAt(idx, idx - 1)
+                        } label: {
+                            Image(systemName: "chevron.up")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(idx == 0)
+
+                        Button {
+                            guard idx + 1 < items.count else { return }
+                            items.swapAt(idx, idx + 1)
+                        } label: {
+                            Image(systemName: "chevron.down")
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(idx + 1 >= items.count)
+
+                        Button {
+                            items.remove(at: idx)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    KDCardDivider()
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    let picked = AppActivator.pickApplications(multiple: true)
+                    for app in picked {
+                        if !items.contains(where: { $0.path == app.path }) {
+                            items.append(app)
+                        }
+                    }
+                } label: {
+                    Label("选择应用…", systemImage: "plus")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Menu("从运行中添加") {
+                    let running = runningAppsProvider()
+                    ForEach(running) { app in
+                        Button(app.name) {
+                            if !items.contains(where: { $0.path == app.path }) {
+                                items.append(app)
+                            }
+                        }
+                    }
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .frame(width: 112)
+
+                Spacer()
+            }
+            .padding(12)
+        }
+    }
+}
+
+// MARK: - Profile Filter Detail View
 
 private struct ProfileFilterDetailView: View {
     @Binding var profile: AppProfile
@@ -431,7 +617,7 @@ private struct ProfileFilterDetailView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("在此列表中的 App 将在「\(profile.name)」模式中被排除显示。")
+            Text("在此列表中的应用将在「\(profile.name)」模式中被排除显示。")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
 
@@ -441,7 +627,7 @@ private struct ProfileFilterDetailView: View {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                             .font(.system(size: 26))
                             .foregroundStyle(.tertiary)
-                        Text("暂无被排除的 App")
+                        Text("暂无被排除的应用")
                             .font(.system(size: 13))
                             .foregroundStyle(.secondary)
                     }

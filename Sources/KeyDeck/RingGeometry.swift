@@ -92,7 +92,8 @@ enum RingGeometry {
             }
 
             let outerGlass = (count == 1 ? (iconSize * 0.5 + glassPad) : (iconRadius + glassPad))
-            let canvas = ceil(outerGlass * 2 + 56) // Room for crisp outer shadow & radial hover lift
+            // Extra transparent margin keeps the ring center rock-steady when secondary window fans bloom outward
+            let canvas = ceil(outerGlass * 2 + 176)
             let center = CGPoint(x: canvas / 2, y: canvas / 2)
 
             return Layout(
@@ -134,7 +135,7 @@ enum RingGeometry {
             let outerRadius = max(minOuterRadius, min(neededRadius, 198 * s))
             let outerGlass = outerRadius + 34 * s
 
-            let canvas = ceil(outerGlass * 2 + 56)
+            let canvas = ceil(outerGlass * 2 + 176)
             let center = CGPoint(x: canvas / 2, y: canvas / 2)
 
             // Half-step stagger aligns outer petals cleanly between inner icons
@@ -303,5 +304,99 @@ enum RingGeometry {
             visibleFrame.maxY - size - margin
         )
         return CGRect(x: round(x), y: round(y), width: round(size), height: round(size))
+    }
+
+    // MARK: - Secondary Multi-Window Fan Arc Geometry
+
+    struct WindowFanSlot {
+        let index: Int
+        let angle: CGFloat
+        let position: CGPoint
+        let startAngle: CGFloat
+        let endAngle: CGFloat
+        let innerRadius: CGFloat
+        let outerRadius: CGFloat
+    }
+
+    static func windowFanInnerRadius(for layout: Layout) -> CGFloat {
+        layout.outerGlassRadius + 8
+    }
+
+    static func windowFanOuterRadius(for layout: Layout) -> CGFloat {
+        layout.outerGlassRadius + 76
+    }
+
+    static func windowFanStep(count: Int, outerRadius: CGFloat) -> CGFloat {
+        // Keep arc petals spacious (~62pt arc width) while fitting up to 6 windows gracefully around anchor
+        let minStep: CGFloat = 24 * .pi / 180
+        let maxStep: CGFloat = 34 * .pi / 180
+        let ideal = 72 / max(120, outerRadius)
+        let clamped = min(max(ideal, minStep), maxStep)
+        if count > 5 {
+            return min(clamped, (165 * .pi / 180) / CGFloat(count))
+        }
+        return clamped
+    }
+
+    static func windowFanSlots(
+        count: Int,
+        anchorAngle: CGFloat,
+        layout: Layout
+    ) -> [WindowFanSlot] {
+        guard count > 0 else { return [] }
+        let rIn = windowFanInnerRadius(for: layout)
+        let rOut = windowFanOuterRadius(for: layout)
+        let rMid = (rIn + rOut) / 2
+        let step = windowFanStep(count: count, outerRadius: rMid)
+
+        return (0..<count).map { i in
+            let offset = (CGFloat(i) - CGFloat(count - 1) / 2.0) * step
+            let angle = anchorAngle + offset
+            let pos = CGPoint(
+                x: layout.center.x + cos(angle) * rMid,
+                y: layout.center.y + sin(angle) * rMid
+            )
+            return WindowFanSlot(
+                index: i,
+                angle: angle,
+                position: pos,
+                startAngle: angle - step / 2,
+                endAngle: angle + step / 2,
+                innerRadius: rIn,
+                outerRadius: rOut
+            )
+        }
+    }
+
+    static func windowFanHitIndex(
+        at point: CGPoint,
+        count: Int,
+        anchorAngle: CGFloat,
+        layout: Layout,
+        allowOvershoot: Bool = true
+    ) -> Int? {
+        guard count > 0 else { return nil }
+        let dx = point.x - layout.center.x
+        let dy = point.y - layout.center.y
+        let dist = hypot(dx, dy)
+        let rIn = windowFanInnerRadius(for: layout) - 2
+        let rOut = allowOvershoot ? (windowFanOuterRadius(for: layout) + 70) : (windowFanOuterRadius(for: layout) + 4)
+        guard dist >= rIn, dist <= rOut else { return nil }
+
+        let rMid = (windowFanInnerRadius(for: layout) + windowFanOuterRadius(for: layout)) / 2
+        let step = windowFanStep(count: count, outerRadius: rMid)
+        let rawAngle = atan2(dy, dx)
+        let diff = atan2(sin(rawAngle - anchorAngle), cos(rawAngle - anchorAngle))
+        let halfSpan = (CGFloat(count) / 2.0) * step + 0.04
+        guard abs(diff) <= halfSpan else { return nil }
+
+        let idx = Int(floor((diff + halfSpan) / step))
+        return min(count - 1, max(0, idx))
+    }
+
+    /// Returns true if pointer is flung well past the outer rim (for opt-in Fling-to-Quit).
+    static func isFlingQuitDistance(at point: CGPoint, layout: Layout) -> Bool {
+        let dist = hypot(point.x - layout.center.x, point.y - layout.center.y)
+        return dist >= layout.outerGlassRadius + 64
     }
 }

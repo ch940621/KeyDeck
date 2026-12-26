@@ -12,8 +12,13 @@ protocol TriggerEngineDelegate: AnyObject {
     func triggerEngineDidUpdatePendingPrefix(_ prefix: String, countdownSeconds: Double)
     func triggerEngineHasShortcutKey(_ key: String) -> Bool
     func triggerEngineHasLongerShortcutPrefix(_ prefix: String) -> Bool
+    func triggerEngineHasActiveSelection() -> Bool
+    func triggerEngineHasExpandedWindows() -> Bool
+    func triggerEngineDidRequestExpandWindows() -> Bool
+    func triggerEngineDidRequestCollapseWindows() -> Bool
     func triggerEngineDidRequestMoveSelection(delta: Int)
     func triggerEngineDidRequestActivateSelection(triggerLabel: String) -> Bool
+    func triggerEngineDidRequestQuickAction(_ action: QuickAppAction) -> Bool
     func triggerEngineDidTogglePause(isPaused: Bool)
     func triggerEngineIsOverlayVisible() -> Bool
     func triggerEngineOverlayFrame() -> NSRect?
@@ -691,10 +696,13 @@ final class TriggerEngine {
                 }
             }
 
-            // Escape cancels pending digits first, or dismisses HUD
+            // Escape cancels pending digits first, then collapses windows, or dismisses HUD
             if keyCode == KeyCodeMap.escapeKeyCode {
                 if !pendingDigitPrefix.isEmpty {
                     clearPendingDigits(notifyDelegate: true)
+                    return true
+                }
+                if delegate?.triggerEngineDidRequestCollapseWindows() == true {
                     return true
                 }
                 endActiveSession(switchHovered: false)
@@ -716,8 +724,20 @@ final class TriggerEngine {
                 return true
             }
 
-            // Arrow keys / Tab navigation when bar is visible
+            // Arrow keys / Tab navigation + Multi-Window Down/Up Expand when bar or ring is visible
             if store.config.allowArrowKeyNavigation && delegate?.triggerEngineIsOverlayVisible() == true {
+                if keyCode == KeyCodeMap.downArrowKeyCode && store.config.enableMultiWindowExpand {
+                    clearPendingDigits(notifyDelegate: true)
+                    _ = delegate?.triggerEngineDidRequestExpandWindows()
+                    scheduleAutoHideIfNeeded()
+                    return true
+                }
+                if keyCode == KeyCodeMap.upArrowKeyCode {
+                    if delegate?.triggerEngineDidRequestCollapseWindows() == true {
+                        scheduleAutoHideIfNeeded()
+                        return true
+                    }
+                }
                 if keyCode == KeyCodeMap.leftArrowKeyCode {
                     clearPendingDigits(notifyDelegate: true)
                     delegate?.triggerEngineDidRequestMoveSelection(delta: -1)
@@ -731,7 +751,6 @@ final class TriggerEngine {
                     return true
                 }
                 if keyCode == KeyCodeMap.returnKeyCode || keyCode == KeyCodeMap.numpadEnterKeyCode || keyCode == KeyCodeMap.spaceKeyCode {
-                    // If user typed a pending digit (like "1"), pressing Enter/Space commits it immediately!
                     if !pendingDigitPrefix.isEmpty {
                         let key = pendingDigitPrefix
                         clearPendingDigits(notifyDelegate: true)
@@ -762,6 +781,47 @@ final class TriggerEngine {
                     endActiveSession(switchHovered: false)
                 }
                 return false
+            }
+
+            // Opt-In Quick Window Actions (Q Quit / H Hide / M Minimize) on hovered/selected app
+            if store.config.enableQuickActions &&
+               delegate?.triggerEngineIsOverlayVisible() == true &&
+               delegate?.triggerEngineHasActiveSelection() == true {
+                let quickAction: QuickAppAction? = {
+                    switch char {
+                    case "Q": return .quit
+                    case "H": return .hide
+                    case "M": return .minimize
+                    default: return nil
+                    }
+                }()
+                if let action = quickAction {
+                    let shiftHeld = event.flags.contains(.maskShift)
+                    let collidesWithAppKey = delegate?.triggerEngineHasShortcutKey(char) ?? false
+                    if shiftHeld || !collidesWithAppKey {
+                        clearPendingDigits(notifyDelegate: true)
+                        if delegate?.triggerEngineDidRequestQuickAction(action) == true {
+                            session.didTriggerShortcut = true
+                            activeSession = session
+                            scheduleAutoHideIfNeeded()
+                            return true
+                        }
+                    }
+                }
+            }
+
+            // If secondary window list is expanded, pressing 1..6 directly activates that window!
+            if delegate?.triggerEngineHasExpandedWindows() == true,
+               char.count == 1, let num = Int(char), num >= 1, num <= 6 {
+                clearPendingDigits(notifyDelegate: true)
+                if delegate?.triggerEngineDidSelectShortcutKey("WIN:\(char)", triggerLabel: session.binding.fullDisplayString) == true {
+                    session.didTriggerShortcut = true
+                    activeSession = session
+                    if !session.isHoldMode {
+                        endActiveSession(switchHovered: false)
+                    }
+                    return true
+                }
             }
 
             let isNumericMode = (session.profile.shortcutLayout == .numericSequence)
