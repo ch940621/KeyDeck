@@ -375,7 +375,10 @@ private struct ProfileGeneralDetailView: View {
                 // Shortcut Layout Selection
                 KDSettingsCard(
                     "快捷键排列方式",
-                    footer: profile.shortcutLayout.description
+                    footer: profile.shortcutLayout.description,
+                    onReset: {
+                        store.resetProfileRuleDefaults(id: profile.id)
+                    }
                 ) {
                     KDControlRow(title: "编号类型") {
                         Picker("", selection: $profile.shortcutLayout) {
@@ -392,7 +395,7 @@ private struct ProfileGeneralDetailView: View {
                         KDControlRow(
                             title: "两位数字确认方式",
                             subtitle: store.config.numericDisambiguationMode == .countdown
-                                ? "当前倒计时 \(Int(store.config.multiDigitTimeoutMs)) ms，可按空格/松手立即确认单位数"
+                                ? String(format: "当前倒计时 %.1fs（可在「高级」调至 0.3s–15s），空格/松手立即确认单位数", store.config.multiDigitTimeoutMs / 1000.0)
                                 : "输入首位后持续等待，不会超时误切，按空格/松手确认单位数"
                         ) {
                             Picker("", selection: $store.config.numericDisambiguationMode) {

@@ -831,8 +831,96 @@ final class SettingsStore: ObservableObject {
         config.appearance = .defaultValue
     }
 
+    func resetIndicatorAppearanceDefaults() {
+        let d = AppearanceSettings.defaultValue
+        config.appearance.badgeSize = d.badgeSize
+        config.appearance.badgeHorizontalOffset = d.badgeHorizontalOffset
+        config.appearance.badgeVerticalOffset = d.badgeVerticalOffset
+        config.appearance.badgeBorderWidth = d.badgeBorderWidth
+        config.appearance.badgeOpacity = d.badgeOpacity
+    }
+
+    func resetBarAppearanceDefaults() {
+        let d = AppearanceSettings.defaultValue
+        config.appearance.barPosition = d.barPosition
+        config.appearance.barTheme = d.barTheme
+        config.appearance.iconSize = d.iconSize
+        config.appearance.iconSpacing = d.iconSpacing
+        config.appearance.barOpacity = d.barOpacity
+        config.appearance.showFrontmostGlow = d.showFrontmostGlow
+        config.appearance.showHoverAppName = d.showHoverAppName
+        config.appearance.enableSpringAnimation = d.enableSpringAnimation
+    }
+
+    func resetRingAppearanceDefaults() {
+        let d = AppearanceSettings.defaultValue
+        config.appearance.ringAnchor = d.ringAnchor
+        config.appearance.ringScale = d.ringScale
+        config.appearance.ringSingleMaxCount = d.ringSingleMaxCount
+        config.appearance.ringShowShortcutBadges = d.ringShowShortcutBadges
+        config.appearance.ringSelectOnRelease = d.ringSelectOnRelease
+    }
+
+    func resetGeneralIntegrationDefaults() {
+        let d = AppConfig()
+        config.showMenuBarIcon = d.showMenuBarIcon
+        config.showToastFeedback = d.showToastFeedback
+        setLaunchAtLogin(d.launchAtLogin)
+    }
+
+    func resetTriggersDefaults(for presentation: SwitcherPresentation) {
+        let d = AppConfig()
+        if presentation == .bar {
+            config.primaryTrigger = d.primaryTrigger
+        }
+        config.extraTriggers.removeAll { $0.presentation == presentation }
+        let defaultsForPresentation = d.extraTriggers.filter { $0.presentation == presentation }
+        config.extraTriggers.append(contentsOf: defaultsForPresentation)
+    }
+
+    func resetTimingDefaults() {
+        let d = AppConfig()
+        config.displayScreen = d.displayScreen
+        config.showDelaySeconds = d.showDelaySeconds
+        config.autoHideSeconds = d.autoHideSeconds
+        config.doubleTapIntervalMs = d.doubleTapIntervalMs
+        config.maxTapDurationMs = d.maxTapDurationMs
+        config.numericDisambiguationMode = d.numericDisambiguationMode
+        config.multiDigitTimeoutMs = d.multiDigitTimeoutMs
+    }
+
+    func resetActivationDefaults() {
+        let d = AppConfig()
+        config.frontmostAction = d.frontmostAction
+        config.switchHoveredOnRelease = d.switchHoveredOnRelease
+        config.allowArrowKeyNavigation = d.allowArrowKeyNavigation
+        config.doubleTapPrimaryTogglesPause = d.doubleTapPrimaryTogglesPause
+    }
+
+    func resetMultiWindowAndActionsDefaults() {
+        let d = AppConfig()
+        config.enableMultiWindowExpand = d.enableMultiWindowExpand
+        config.multiWindowHoverDelayMs = d.multiWindowHoverDelayMs
+        config.enableQuickActions = d.enableQuickActions
+        config.enableRingFlingToQuit = d.enableRingFlingToQuit
+    }
+
+    func resetProfileRuleDefaults(id: UUID) {
+        guard let idx = config.profiles.firstIndex(where: { $0.id == id }) else { return }
+        let kind = config.profiles[idx].kind
+        config.profiles[idx].shortcutLayout = .classicMixed
+        config.profiles[idx].shortcutSequence = KeyCodeMap.defaultSequence
+        config.profiles[idx].maxItems = 20
+        config.profiles[idx].excludeNotRunning = false
+        if kind == .dock || kind == .switcher {
+            config.profiles[idx].includeFinderFirst = true
+        }
+    }
+
     func resetAllDefaults() {
+        let keepSync = config.iCloudSyncEnabled
         config = AppConfig()
+        config.iCloudSyncEnabled = keepSync
         saveConfigNow()
     }
 }

@@ -172,21 +172,42 @@ struct SettingsWindowView: View {
 struct KDSettingsCard<Content: View>: View {
     let title: String?
     let footer: String?
+    let onReset: (() -> Void)?
     @ViewBuilder let content: Content
 
-    init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String? = nil,
+        footer: String? = nil,
+        onReset: (() -> Void)? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
         self.footer = footer
+        self.onReset = onReset
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let title {
-                Text(title)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 4)
+            if title != nil || onReset != nil {
+                HStack(spacing: 8) {
+                    if let title {
+                        Text(title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if let onReset {
+                        Button(action: onReset) {
+                            Label("恢复默认", systemImage: "arrow.counterclockwise")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("将此分组设置恢复为推荐默认值")
+                    }
+                }
+                .padding(.horizontal, 4)
             }
 
             VStack(spacing: 0) {

@@ -82,7 +82,10 @@ struct GeneralTabView: View {
                 }
 
                 // Startup & System Integration
-                KDSettingsCard("系统集成") {
+                KDSettingsCard("系统集成", onReset: {
+                    store.resetGeneralIntegrationDefaults()
+                    onMenuBarVisibilityChanged(store.config.showMenuBarIcon)
+                }) {
                     KDToggleRow(
                         title: "登录时自动启动",
                         subtitle: "登录 macOS 时在后台静默启动",

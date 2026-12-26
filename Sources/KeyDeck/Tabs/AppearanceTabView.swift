@@ -173,7 +173,9 @@ struct AppearanceTabView: View {
 
                 switch selectedSubTab {
                 case .indicator:
-                    KDSettingsCard("角标指示器") {
+                    KDSettingsCard("角标指示器", onReset: {
+                        store.resetIndicatorAppearanceDefaults()
+                    }) {
                         KDSliderRow(
                             title: "角标大小",
                             valueText: "\(Int(store.config.appearance.badgeSize)) pt",
@@ -213,7 +215,9 @@ struct AppearanceTabView: View {
                     }
 
                 case .bar:
-                    KDSettingsCard("材质与布局") {
+                    KDSettingsCard("材质与布局", onReset: {
+                        store.resetBarAppearanceDefaults()
+                    }) {
                         KDControlRow(title: "玻璃风格") {
                             Picker("", selection: $store.config.appearance.barTheme) {
                                 ForEach(AppBarTheme.allCases) { theme in
@@ -282,7 +286,10 @@ struct AppearanceTabView: View {
                 case .ring:
                     KDSettingsCard(
                         "环形轮盘布局与交互",
-                        footer: "轮盘根据应用数量自动优化排布：1–12 个应用采用自适应单环，13 个以上自动切换为内 8 + 外环错位双环，无需翻页即可一眼直达。"
+                        footer: "轮盘根据应用数量自动优化排布：1–12 个应用采用自适应单环，13 个以上自动切换为内 8 + 外环错位双环，无需翻页即可一眼直达。",
+                        onReset: {
+                            store.resetRingAppearanceDefaults()
+                        }
                     ) {
                         KDControlRow(title: "呼出位置") {
                             Picker("", selection: $store.config.appearance.ringAnchor) {
@@ -331,9 +338,17 @@ struct AppearanceTabView: View {
                     }
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
-                    Button("还原外观默认") {
+                    Button("恢复当前子项默认") {
+                        switch selectedSubTab {
+                        case .indicator: store.resetIndicatorAppearanceDefaults()
+                        case .bar: store.resetBarAppearanceDefaults()
+                        case .ring: store.resetRingAppearanceDefaults()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    Button("还原全部外观默认") {
                         store.resetAppearanceDefaults()
                     }
                     .buttonStyle(.bordered)

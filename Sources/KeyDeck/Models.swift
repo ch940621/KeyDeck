@@ -653,7 +653,7 @@ struct AppConfig: Codable, Equatable {
     var doubleTapIntervalMs: Double = 320.0
     var maxTapDurationMs: Double = 280.0
     var numericDisambiguationMode: NumericDisambiguationMode = .countdown
-    var multiDigitTimeoutMs: Double = 650.0
+    var multiDigitTimeoutMs: Double = 1000.0
     var doubleTapPrimaryTogglesPause: Bool = false
 
     // Activation & Multi-Window & Optional Quick Actions

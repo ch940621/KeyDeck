@@ -38,6 +38,14 @@ struct AdvancedTabView: View {
         return v <= 0.05 ? "从不" : String(format: "%.1fs", v)
     }
 
+    private var multiDigitText: String {
+        let sec = store.config.multiDigitTimeoutMs / 1000.0
+        if sec >= 10.0 {
+            return String(format: "%.0fs", sec)
+        }
+        return String(format: "%.1fs", sec)
+    }
+
     private func triggerIDs(for presentation: SwitcherPresentation) -> [UUID] {
         store.config.extraTriggers
             .filter { $0.presentation == presentation }
@@ -59,6 +67,9 @@ struct AdvancedTabView: View {
                     extraIDs: triggerIDs(for: .bar),
                     extraTriggers: $store.config.extraTriggers,
                     profiles: store.config.profiles,
+                    onReset: {
+                        store.resetTriggersDefaults(for: .bar)
+                    },
                     onAdd: {
                         store.config.extraTriggers.append(
                             TriggerBinding(
@@ -86,6 +97,9 @@ struct AdvancedTabView: View {
                     extraIDs: triggerIDs(for: .ring),
                     extraTriggers: $store.config.extraTriggers,
                     profiles: store.config.profiles,
+                    onReset: {
+                        store.resetTriggersDefaults(for: .ring)
+                    },
                     onAdd: {
                         store.config.extraTriggers.append(
                             TriggerBinding(
@@ -113,7 +127,9 @@ struct AdvancedTabView: View {
                 }
 
                 // 3. Display Screen & Timing
-                KDSettingsCard("显示与响应时机") {
+                KDSettingsCard("显示与响应时机", onReset: {
+                    store.resetTimingDefaults()
+                }) {
                     KDControlRow(title: "显示屏幕") {
                         Picker("", selection: $store.config.displayScreen) {
                             ForEach(DisplayScreenOption.allCases) { opt in
@@ -163,20 +179,43 @@ struct AdvancedTabView: View {
                     }
                     if store.config.numericDisambiguationMode == .countdown {
                         KDCardDivider()
-                        KDSliderRow(
-                            title: "两位数字倒计时",
-                            valueText: "\(Int(store.config.multiDigitTimeoutMs)) ms",
-                            value: $store.config.multiDigitTimeoutMs,
-                            range: 300...1500,
-                            step: 50
-                        )
+                        VStack(spacing: 4) {
+                            KDSliderRow(
+                                title: "两位数字倒计时",
+                                valueText: multiDigitText,
+                                value: $store.config.multiDigitTimeoutMs,
+                                range: 300...15000,
+                                step: 100
+                            )
+                            HStack(spacing: 6) {
+                                Text("快捷预设")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                ForEach([600.0, 1000.0, 3000.0, 5000.0, 10000.0, 15000.0], id: \.self) { ms in
+                                    let isSelected = abs(store.config.multiDigitTimeoutMs - ms) < 50
+                                    let label = ms < 1000 ? String(format: "%.1fs", ms / 1000) : String(format: "%.0fs", ms / 1000)
+                                    Button(label) {
+                                        store.config.multiDigitTimeoutMs = ms
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                    .tint(isSelected ? .accentColor : nil)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                        }
                     }
                 }
 
                 // 4. Activation Policy
                 KDSettingsCard(
                     "激活与切换策略",
-                    footer: store.config.frontmostAction.explanation
+                    footer: store.config.frontmostAction.explanation,
+                    onReset: {
+                        store.resetActivationDefaults()
+                    }
                 ) {
                     KDControlRow(
                         title: "目标应用已在前台时",
@@ -213,7 +252,10 @@ struct AdvancedTabView: View {
                 // 5. Multi-Window Expansion & Optional Quick Window Actions
                 KDSettingsCard(
                     "多窗口展开与快捷动作",
-                    footer: "开启快捷动作后，当指针悬停或键盘选中某个应用时，可按 ⇧Q 退出、⇧H 隐藏、⇧M 最小化（若 Q/H/M 未被占用为应用序号，也可单键直接触发）。"
+                    footer: "开启快捷动作后，当指针悬停或键盘选中某个应用时，可按 ⇧Q 退出、⇧H 隐藏、⇧M 最小化（若 Q/H/M 未被占用为应用序号，也可单键直接触发）。",
+                    onReset: {
+                        store.resetMultiWindowAndActionsDefaults()
+                    }
                 ) {
                     KDToggleRow(
                         title: "同应用多窗口二级展开",
@@ -263,6 +305,7 @@ private struct TriggerPresentationCard: View {
     let extraIDs: [UUID]
     @Binding var extraTriggers: [TriggerBinding]
     let profiles: [AppProfile]
+    let onReset: () -> Void
     let onAdd: () -> Void
 
     private var hasAnyRow: Bool {
@@ -301,6 +344,13 @@ private struct TriggerPresentationCard: View {
                     .background(
                         Capsule().fill(isActive ? Color.green.opacity(0.12) : Color.primary.opacity(0.06))
                     )
+                Button(action: onReset) {
+                    Label("恢复默认", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("恢复此形态的默认触发按键")
             }
             .padding(.horizontal, 4)
 

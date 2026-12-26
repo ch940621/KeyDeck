@@ -715,7 +715,7 @@ final class TriggerEngine {
                 pendingDigitWorkItem?.cancel()
                 pendingDigitWorkItem = nil
                 let countdown = (store.config.numericDisambiguationMode == .countdown && !pendingDigitPrefix.isEmpty)
-                    ? max(0.30, min(store.config.multiDigitTimeoutMs / 1000.0, 1.8))
+                    ? max(0.30, min(store.config.multiDigitTimeoutMs / 1000.0, 15.0))
                     : 0.0
                 delegate?.triggerEngineDidUpdatePendingPrefix(pendingDigitPrefix, countdownSeconds: countdown)
                 if !pendingDigitPrefix.isEmpty && countdown > 0 {
@@ -887,7 +887,7 @@ final class TriggerEngine {
             pendingDigitPrefix = candidate
             let config = SettingsStore.shared.config
             let countdown: Double = (config.numericDisambiguationMode == .countdown)
-                ? max(0.30, min(config.multiDigitTimeoutMs / 1000.0, 1.8))
+                ? max(0.30, min(config.multiDigitTimeoutMs / 1000.0, 15.0))
                 : 0.0
             delegate?.triggerEngineDidUpdatePendingPrefix(candidate, countdownSeconds: countdown)
             if countdown > 0 {
@@ -923,7 +923,7 @@ final class TriggerEngine {
     @MainActor
     private func schedulePendingDigitCommit(triggerLabel: String, isHoldMode: Bool) {
         pendingDigitWorkItem?.cancel()
-        let timeoutSec = max(0.30, min(SettingsStore.shared.config.multiDigitTimeoutMs / 1000.0, 1.8))
+        let timeoutSec = max(0.30, min(SettingsStore.shared.config.multiDigitTimeoutMs / 1000.0, 15.0))
         let item = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
             MainActor.assumeIsolated {
