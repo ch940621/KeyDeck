@@ -60,9 +60,7 @@ if [[ "$SIGN_IDENTITY" == "-" ]]; then
     codesign --force --deep --sign - "$APP_BUNDLE"
 else
     echo "✍️  Signing $APP_BUNDLE with persistent identity: $SIGN_IDENTITY"
-    codesign --force --deep --sign "$SIGN_IDENTITY" \
-        --requirements "=designated => identifier \"com.local.keydeck\" and certificate leaf[subject.CN] = \"$SIGN_IDENTITY\"" \
-        "$APP_BUNDLE"
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 fi
 
 echo "✅ Built successfully: $APP_BUNDLE"
