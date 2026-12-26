@@ -1,0 +1,107 @@
+import AppKit
+import SwiftUI
+
+struct AboutTabView: View {
+    @ObservedObject var store: SettingsStore
+
+    private var appIconImage: NSImage {
+        if let icns = Bundle.main.image(forResource: "AppIcon") {
+            return icns
+        }
+        return NSApp.applicationIconImage
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                VStack(spacing: 10) {
+                    Image(nsImage: appIconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 84, height: 84)
+                        .shadow(color: Color.black.opacity(0.18), radius: 10, x: 0, y: 5)
+
+                    Text("瞬切 KeyDeck")
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+
+                    Text("版本 1.0.0 · 原生 macOS 极速应用切换器")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 8)
+
+                KDSettingsCard("产品特性") {
+                    FeatureBulletRow(
+                        icon: "hand.tap.fill",
+                        tint: .blue,
+                        title: "多维修饰键触发引擎",
+                        detail: "支持按住、双击切换与双击并按住（⌘ / ⌥ / ⌃ / ⇧ 及左右键独立区分），精准过滤常规组合键。"
+                    )
+                    KDCardDivider()
+                    FeatureBulletRow(
+                        icon: "circle.hexagongrid.fill",
+                        tint: .cyan,
+                        title: "切换条与环形轮盘双形态",
+                        detail: "各自通过独立触发按键管理启停；轮盘自动适配单环与内 8 + 外环双层排布，轻滑松手直达目标。"
+                    )
+                    KDCardDivider()
+                    FeatureBulletRow(
+                        icon: "number.circle.fill",
+                        tint: .indigo,
+                        title: "灵活按键序号排布",
+                        detail: "支持「1–9, 0, Q–P」混合排布、「1–9, 10–19, 20…」连续纯数字序号与自定义按键序列。"
+                    )
+                    KDCardDivider()
+                    FeatureBulletRow(
+                        icon: "macwindow.badge.plus",
+                        tint: .teal,
+                        title: "智能窗口唤醒与隐藏",
+                        detail: "自动展开已隐藏或最小化的窗口；再次触发当前前台应用时可按习惯隐藏或最小化。"
+                    )
+                }
+
+                KDSettingsCard("本地数据") {
+                    KDControlRow(
+                        title: "配置文件目录",
+                        subtitle: store.supportDirectory.path
+                    ) {
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([store.supportDirectory])
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+        }
+    }
+}
+
+private struct FeatureBulletRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16))
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+}

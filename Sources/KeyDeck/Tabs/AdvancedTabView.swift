@@ -1,0 +1,390 @@
+import SwiftUI
+
+// Isolated live tester pill so key status updates never trigger full settings redraws
+private struct LiveTriggerTesterRow: View {
+    @ObservedObject var feedback = TapTestFeedbackState.shared
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: feedback.isSuccess ? "checkmark.circle.fill" : "waveform.path.ecg")
+                .font(.system(size: 13.5))
+                .foregroundStyle(feedback.isSuccess ? Color.green : Color.accentColor)
+            Text(feedback.message)
+                .font(.system(size: 12))
+                .foregroundStyle(feedback.isSuccess ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(feedback.isSuccess ? Color.green.opacity(0.09) : Color.primary.opacity(0.04))
+        )
+    }
+}
+
+struct AdvancedTabView: View {
+    @ObservedObject var store: SettingsStore
+
+    private var delayText: String {
+        let v = store.config.showDelaySeconds
+        return v > 2.0 ? "从不" : String(format: "%.1fs", v)
+    }
+
+    private var autoHideText: String {
+        let v = store.config.autoHideSeconds
+        return v <= 0.05 ? "从不" : String(format: "%.1fs", v)
+    }
+
+    private func triggerIndices(for presentation: SwitcherPresentation) -> [Int] {
+        store.config.extraTriggers.indices.filter {
+            store.config.extraTriggers[$0].presentation == presentation
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. Linear App Bar Triggers
+                TriggerPresentationCard(
+                    title: "切换条触发按键",
+                    presentation: .bar,
+                    isActive: store.isBarEnabled,
+                    emptyHint: "未配置触发按键，切换条当前处于关闭状态。点击下方按钮添加后即刻启用。",
+                    footer: "配置任意按住或双击按键以启用切换条；单键支持独立区分左键与右键（例如左 ⌘ 唤出切换条）。",
+                    includePrimary: store.config.primaryTrigger.presentation == .bar,
+                    primaryBinding: $store.config.primaryTrigger,
+                    extraIndices: triggerIndices(for: .bar),
+                    extraTriggers: $store.config.extraTriggers,
+                    profiles: store.config.profiles,
+                    onAdd: {
+                        store.config.extraTriggers.append(
+                            TriggerBinding(
+                                mode: .doubleTapToggle,
+                                modifiers: [.option],
+                                side: .leftOnly,
+                                presentation: .bar,
+                                targetProfileID: nil,
+                                isEnabled: true,
+                                isPrimary: false
+                            )
+                        )
+                    }
+                )
+
+                // 2. Radial Ring Triggers (Feature enabled iff at least one trigger is configured & enabled!)
+                TriggerPresentationCard(
+                    title: "环形轮盘触发按键",
+                    presentation: .ring,
+                    isActive: store.isRingEnabled,
+                    emptyHint: "未配置触发按键，环形轮盘当前未启用。添加一个按键（如按住右 ⌘）即可启用。",
+                    footer: "环形轮盘由独立触发按键管理：未配置或全部关闭时该功能自动停用；启用后按住可向任意扇区轻滑松手直达。",
+                    includePrimary: store.config.primaryTrigger.presentation == .ring,
+                    primaryBinding: $store.config.primaryTrigger,
+                    extraIndices: triggerIndices(for: .ring),
+                    extraTriggers: $store.config.extraTriggers,
+                    profiles: store.config.profiles,
+                    onAdd: {
+                        store.config.extraTriggers.append(
+                            TriggerBinding(
+                                mode: .hold,
+                                modifiers: [.command],
+                                side: .rightOnly,
+                                presentation: .ring,
+                                targetProfileID: nil,
+                                isEnabled: true,
+                                isPrimary: false
+                            )
+                        )
+                    }
+                )
+
+                // Conflict Warning + Live Trigger Feedback
+                VStack(alignment: .leading, spacing: 8) {
+                    if store.hasTriggerConflict {
+                        Label("检测到重复的触发按键组合，请调整按键、左右侧或触发方式以避免冲突。", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 4)
+                    }
+                    LiveTriggerTesterRow()
+                }
+
+                // 3. Display Screen & Timing
+                KDSettingsCard("显示与响应时机") {
+                    KDControlRow(title: "显示屏幕") {
+                        Picker("", selection: $store.config.displayScreen) {
+                            ForEach(DisplayScreenOption.allCases) { opt in
+                                Text(opt.displayName).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 220)
+                    }
+                    KDCardDivider()
+                    KDSliderRow(
+                        title: "按住延迟显示",
+                        valueText: delayText,
+                        value: $store.config.showDelaySeconds,
+                        range: 0.0...2.2,
+                        step: 0.1
+                    )
+                    KDCardDivider()
+                    KDSliderRow(
+                        title: "自动隐藏时长",
+                        valueText: autoHideText,
+                        value: $store.config.autoHideSeconds,
+                        range: 0.0...4.0,
+                        step: 0.5
+                    )
+                    KDCardDivider()
+                    KDSliderRow(
+                        title: "双击识别间隔",
+                        valueText: "\(Int(store.config.doubleTapIntervalMs)) ms",
+                        value: $store.config.doubleTapIntervalMs,
+                        range: 180...550,
+                        step: 20
+                    )
+                    KDCardDivider()
+                    KDSliderRow(
+                        title: "两位数字等待",
+                        valueText: "\(Int(store.config.multiDigitTimeoutMs)) ms",
+                        value: $store.config.multiDigitTimeoutMs,
+                        range: 180...550,
+                        step: 20
+                    )
+                }
+
+                // 4. Activation Policy
+                KDSettingsCard(
+                    "激活与切换策略",
+                    footer: store.config.frontmostAction.explanation
+                ) {
+                    KDControlRow(
+                        title: "目标应用已在前台时",
+                        subtitle: "未在前台或已最小化的应用将自动展开并置顶唤醒"
+                    ) {
+                        Picker("", selection: $store.config.frontmostAction) {
+                            ForEach(FrontmostAppAction.allCases) { action in
+                                Text(action.displayName).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 185)
+                    }
+                    KDCardDivider()
+                    KDToggleRow(
+                        title: "切换条悬停松手切换",
+                        subtitle: "按住唤出切换条时，光标悬停在图标上并松开修饰键立即切换",
+                        isOn: $store.config.switchHoveredOnRelease
+                    )
+                    KDCardDivider()
+                    KDToggleRow(
+                        title: "键盘方向键与回车选择",
+                        subtitle: "界面显示期间支持 ← / → / Tab 移动高亮，按 Return 或空格确认",
+                        isOn: $store.config.allowArrowKeyNavigation
+                    )
+                    KDCardDivider()
+                    KDToggleRow(
+                        title: "双击主触发键暂停 / 恢复服务",
+                        subtitle: "仅在主触发键为按住模式时开启，便于临时屏蔽全局监听",
+                        isOn: $store.config.doubleTapPrimaryTogglesPause
+                    )
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+        }
+    }
+}
+
+// MARK: - Trigger Group Card for a Specific Presentation (Bar or Ring)
+
+private struct TriggerPresentationCard: View {
+    let title: String
+    let presentation: SwitcherPresentation
+    let isActive: Bool
+    let emptyHint: String
+    let footer: String
+    let includePrimary: Bool
+    @Binding var primaryBinding: TriggerBinding
+    let extraIndices: [Int]
+    @Binding var extraTriggers: [TriggerBinding]
+    let profiles: [AppProfile]
+    let onAdd: () -> Void
+
+    private var hasAnyRow: Bool {
+        includePrimary || !extraIndices.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: presentation.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isActive ? Color.accentColor : .secondary)
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(isActive ? "已启用" : "未启用")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isActive ? Color.green : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule().fill(isActive ? Color.green.opacity(0.12) : Color.primary.opacity(0.06))
+                    )
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                if !hasAnyRow {
+                    Text(emptyHint)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                    KDCardDivider()
+                } else {
+                    if includePrimary {
+                        TriggerRowEditor(
+                            binding: $primaryBinding,
+                            profiles: profiles,
+                            canDelete: false,
+                            onDelete: {}
+                        )
+                        KDCardDivider()
+                    }
+                    ForEach(extraIndices, id: \.self) { idx in
+                        if extraTriggers.indices.contains(idx) {
+                            let idToDelete = extraTriggers[idx].id
+                            TriggerRowEditor(
+                                binding: $extraTriggers[idx],
+                                profiles: profiles,
+                                canDelete: true,
+                                onDelete: {
+                                    extraTriggers.removeAll { $0.id == idToDelete }
+                                }
+                            )
+                            KDCardDivider()
+                        }
+                    }
+                }
+
+                HStack {
+                    Button(action: onAdd) {
+                        Label("添加\(presentation.displayName)按键", systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+            }
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+
+            Text(footer)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct TriggerRowEditor: View {
+    @Binding var binding: TriggerBinding
+    let profiles: [AppProfile]
+    let canDelete: Bool
+    let onDelete: () -> Void
+
+    private var presetBinding: Binding<String> {
+        Binding(
+            get: { ModifierPreset.match(families: binding.modifiers)?.id ?? "cmd" },
+            set: { presetID in
+                if let preset = ModifierPreset.all.first(where: { $0.id == presetID }) {
+                    binding.modifiers = preset.families
+                    if preset.families.count > 1 {
+                        binding.side = .any
+                    }
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Toggle("", isOn: $binding.isEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+            Picker("", selection: $binding.mode) {
+                ForEach(TriggerMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 98)
+
+            Picker("", selection: presetBinding) {
+                ForEach(ModifierPreset.all) { preset in
+                    Text(preset.label).tag(preset.id)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 128)
+
+            if binding.modifiers.count == 1 {
+                Picker("", selection: $binding.side) {
+                    ForEach(ModifierSide.allCases) { side in
+                        Text(side.displayName).tag(side)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 78)
+            } else {
+                Spacer().frame(width: 78)
+            }
+
+            Picker("", selection: $binding.targetProfileID) {
+                Text("默认配置").tag(UUID?.none)
+                ForEach(profiles) { p in
+                    Text(p.name).tag(UUID?.some(p.id))
+                }
+            }
+            .labelsHidden()
+            .frame(width: 108)
+
+            Spacer()
+
+            if canDelete {
+                Button(action: onDelete) {
+                    Image(systemName: "minus.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("移除此按键")
+            } else {
+                Text("主")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+}

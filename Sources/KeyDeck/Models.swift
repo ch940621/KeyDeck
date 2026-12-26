@@ -1,0 +1,571 @@
+import Foundation
+
+// MARK: - Switcher Presentation Mode (Linear Bar vs Radial Ring)
+
+enum SwitcherPresentation: String, Codable, CaseIterable, Identifiable {
+    case bar
+    case ring
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bar: return "切换条"
+        case .ring: return "环形轮盘"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .bar: return "rectangle.split.3x1"
+        case .ring: return "circle.hexagongrid"
+        }
+    }
+}
+
+// MARK: - Trigger Models
+
+enum TriggerMode: String, Codable, CaseIterable, Identifiable {
+    case hold
+    case doubleTapToggle
+    case doubleTapHold
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .hold: return "按住触发"
+        case .doubleTapToggle: return "双击切换"
+        case .doubleTapHold: return "双击并按住"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .hold: return "按住"
+        case .doubleTapToggle: return "双击"
+        case .doubleTapHold: return "双击按住"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .hold:
+            return "按住修饰键呼出切换界面，按键或指针选择目标，松开即完成操作。"
+        case .doubleTapToggle:
+            return "快速双击修饰键保持显示，按下快捷键、点击或按 Esc 收起。"
+        case .doubleTapHold:
+            return "快速双击并在第二次按住不放，完成选择后松开自动隐藏。"
+        }
+    }
+}
+
+enum ModifierSide: String, Codable, CaseIterable, Identifiable {
+    case any
+    case leftOnly
+    case rightOnly
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .any: return "任意"
+        case .leftOnly: return "仅左键"
+        case .rightOnly: return "仅右键"
+        }
+    }
+
+    var shortPrefix: String {
+        switch self {
+        case .any: return ""
+        case .leftOnly: return "左"
+        case .rightOnly: return "右"
+        }
+    }
+}
+
+struct ModifierPreset: Identifiable, Hashable {
+    let id: String
+    let families: [ModifierFamily]
+
+    var label: String {
+        if families.count == 1, let f = families.first {
+            return "\(f.symbol)  (\(f.displayName))"
+        }
+        return families.symbolString
+    }
+
+    static let all: [ModifierPreset] = [
+        ModifierPreset(id: "opt_cmd", families: [.option, .command]),
+        ModifierPreset(id: "cmd", families: [.command]),
+        ModifierPreset(id: "opt", families: [.option]),
+        ModifierPreset(id: "ctrl", families: [.control]),
+        ModifierPreset(id: "shift", families: [.shift]),
+        ModifierPreset(id: "ctrl_opt", families: [.control, .option]),
+        ModifierPreset(id: "ctrl_cmd", families: [.control, .command]),
+        ModifierPreset(id: "opt_shift", families: [.option, .shift]),
+        ModifierPreset(id: "cmd_shift", families: [.command, .shift]),
+        ModifierPreset(id: "ctrl_shift", families: [.control, .shift]),
+        ModifierPreset(id: "ctrl_opt_cmd", families: [.control, .option, .command])
+    ]
+
+    static func match(families: [ModifierFamily]) -> ModifierPreset? {
+        let sorted = families.sortedFamilies
+        return all.first { $0.families.sortedFamilies == sorted }
+    }
+}
+
+struct TriggerBinding: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var mode: TriggerMode
+    var modifiers: [ModifierFamily]
+    var side: ModifierSide = .any
+    var presentation: SwitcherPresentation = .bar
+    var targetProfileID: UUID? = nil
+    var isEnabled: Bool = true
+    var isPrimary: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, mode, modifiers, side, presentation, targetProfileID, isEnabled, isPrimary
+    }
+
+    init(
+        id: UUID = UUID(),
+        mode: TriggerMode,
+        modifiers: [ModifierFamily],
+        side: ModifierSide = .any,
+        presentation: SwitcherPresentation = .bar,
+        targetProfileID: UUID? = nil,
+        isEnabled: Bool = true,
+        isPrimary: Bool = false
+    ) {
+        self.id = id
+        self.mode = mode
+        self.modifiers = modifiers
+        self.side = side
+        self.presentation = presentation
+        self.targetProfileID = targetProfileID
+        self.isEnabled = isEnabled
+        self.isPrimary = isPrimary
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.mode = try c.decode(TriggerMode.self, forKey: .mode)
+        self.modifiers = try c.decode([ModifierFamily].self, forKey: .modifiers)
+        self.side = try c.decodeIfPresent(ModifierSide.self, forKey: .side) ?? .any
+        self.presentation = try c.decodeIfPresent(SwitcherPresentation.self, forKey: .presentation) ?? .bar
+        self.targetProfileID = try c.decodeIfPresent(UUID.self, forKey: .targetProfileID)
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.isPrimary = try c.decodeIfPresent(Bool.self, forKey: .isPrimary) ?? false
+    }
+
+    var sortedModifiers: [ModifierFamily] {
+        modifiers.sortedFamilies
+    }
+
+    var keyDisplayString: String {
+        let sorted = sortedModifiers
+        if sorted.count == 1, let single = sorted.first {
+            return "\(side.shortPrefix)\(single.symbol)"
+        }
+        return sorted.symbolString
+    }
+
+    var fullDisplayString: String {
+        "\(mode.shortName) \(keyDisplayString)"
+    }
+}
+
+// MARK: - Shortcut Layout Style
+
+enum ShortcutLayoutStyle: String, Codable, CaseIterable, Identifiable {
+    case classicMixed
+    case numericSequence
+    case customSequence
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .classicMixed: return "数字 + 字母（1-9, 0, Q-P）"
+        case .numericSequence: return "纯数字序号（1-9, 10-19, 20…）"
+        case .customSequence: return "自定义按键序列"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .classicMixed: return "1-9, 0, Q-P"
+        case .numericSequence: return "1-9, 10-20…"
+        case .customSequence: return "自定义序列"
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .classicMixed:
+            return "前 10 个应用使用数字 1–9、0，第 11 个起使用键盘上排字母 Q–P，单键直达。"
+        case .numericSequence:
+            return "连续按 1–9、10–19、20… 编号；无歧义数字即时触发，连续快按两位数字（如 1→2）直达 12 号应用。"
+        case .customSequence:
+            return "按个人习惯自定义每个位置的单键字母或数字序列。"
+        }
+    }
+}
+
+// MARK: - Frontmost App Behavior
+
+enum FrontmostAppAction: String, Codable, CaseIterable, Identifiable {
+    case hideApp
+    case minimizeWindow
+    case doNothing
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .hideApp: return "隐藏该应用"
+        case .minimizeWindow: return "最小化当前窗口"
+        case .doNothing: return "保持置顶"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .hideApp:
+            return "再次触发当前前台应用时隐藏其全部窗口并切回上一个应用，重新唤起时瞬间恢复。"
+        case .minimizeWindow:
+            return "将当前最前窗口收起至程序坞；再次选择该应用时自动展开并置顶唤醒。"
+        case .doNothing:
+            return "目标应用已在前台时不执行隐藏或最小化操作。"
+        }
+    }
+}
+
+// MARK: - Display, Bar & Ring Appearance Settings
+
+enum DisplayScreenOption: String, Codable, CaseIterable, Identifiable {
+    case active
+    case primary
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .active: return "鼠标所在的屏幕"
+        case .primary: return "主屏幕"
+        }
+    }
+}
+
+enum AppBarPosition: String, Codable, CaseIterable, Identifiable {
+    case top
+    case center
+    case bottom
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .top: return "顶部"
+        case .center: return "中部"
+        case .bottom: return "底部"
+        }
+    }
+}
+
+enum RingAnchorMode: String, Codable, CaseIterable, Identifiable {
+    case cursor
+    case screenCenter
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .cursor: return "跟随光标位置"
+        case .screenCenter: return "屏幕中央"
+        }
+    }
+}
+
+enum AppBarTheme: String, Codable, CaseIterable, Identifiable {
+    case frostedSystem
+    case frostedLight
+    case frostedDark
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .frostedSystem: return "通透毛玻璃"
+        case .frostedLight: return "明亮银霜"
+        case .frostedDark: return "深色烟熏"
+        }
+    }
+}
+
+struct AppearanceSettings: Codable, Equatable {
+    // 角标指示器
+    var badgeSize: Double = 22.0              // 16...32
+    var badgeHorizontalOffset: Double = 0.88  // 0...1
+    var badgeVerticalOffset: Double = 0.12    // 0...1
+    var badgeBorderWidth: Double = 1.25       // 0...3.0
+    var badgeOpacity: Double = 0.90           // 0.35...1.0
+
+    // 切换条
+    var barPosition: AppBarPosition = .center
+    var barTheme: AppBarTheme = .frostedSystem
+    var iconSize: Double = 60.0               // 44...84
+    var iconSpacing: Double = 14.0            // 6...24
+    var barOpacity: Double = 0.96             // 0.65...1.0
+    var showFrontmostGlow: Bool = true
+    var showHoverAppName: Bool = true
+    var enableSpringAnimation: Bool = true
+
+    // 环形轮盘
+    var ringAnchor: RingAnchorMode = .cursor
+    var ringScale: Double = 1.0               // 0.82...1.22
+    var ringShowShortcutBadges: Bool = true
+    var ringSelectOnRelease: Bool = true
+
+    enum CodingKeys: String, CodingKey {
+        case badgeSize, badgeHorizontalOffset, badgeVerticalOffset, badgeBorderWidth, badgeOpacity
+        case barPosition, barTheme, iconSize, iconSpacing, barOpacity
+        case showFrontmostGlow, showHoverAppName, enableSpringAnimation
+        case ringAnchor, ringScale, ringShowShortcutBadges, ringSelectOnRelease
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        badgeSize = try c.decodeIfPresent(Double.self, forKey: .badgeSize) ?? 22.0
+        badgeHorizontalOffset = try c.decodeIfPresent(Double.self, forKey: .badgeHorizontalOffset) ?? 0.88
+        badgeVerticalOffset = try c.decodeIfPresent(Double.self, forKey: .badgeVerticalOffset) ?? 0.12
+        badgeBorderWidth = try c.decodeIfPresent(Double.self, forKey: .badgeBorderWidth) ?? 1.25
+        badgeOpacity = try c.decodeIfPresent(Double.self, forKey: .badgeOpacity) ?? 0.90
+        barPosition = try c.decodeIfPresent(AppBarPosition.self, forKey: .barPosition) ?? .center
+        barTheme = try c.decodeIfPresent(AppBarTheme.self, forKey: .barTheme) ?? .frostedSystem
+        iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? 60.0
+        iconSpacing = try c.decodeIfPresent(Double.self, forKey: .iconSpacing) ?? 14.0
+        barOpacity = try c.decodeIfPresent(Double.self, forKey: .barOpacity) ?? 0.96
+        showFrontmostGlow = try c.decodeIfPresent(Bool.self, forKey: .showFrontmostGlow) ?? true
+        showHoverAppName = try c.decodeIfPresent(Bool.self, forKey: .showHoverAppName) ?? true
+        enableSpringAnimation = try c.decodeIfPresent(Bool.self, forKey: .enableSpringAnimation) ?? true
+        ringAnchor = try c.decodeIfPresent(RingAnchorMode.self, forKey: .ringAnchor) ?? .cursor
+        ringScale = try c.decodeIfPresent(Double.self, forKey: .ringScale) ?? 1.0
+        ringShowShortcutBadges = try c.decodeIfPresent(Bool.self, forKey: .ringShowShortcutBadges) ?? true
+        ringSelectOnRelease = try c.decodeIfPresent(Bool.self, forKey: .ringSelectOnRelease) ?? true
+    }
+
+    static let defaultValue = AppearanceSettings()
+}
+
+// MARK: - Apps & Profiles
+
+struct AppItemRef: Codable, Identifiable, Equatable, Hashable {
+    var id: String { bundleIdentifier ?? path }
+    var name: String
+    var path: String
+    var bundleIdentifier: String?
+    var customKey: String? = nil
+}
+
+struct SilentModeApp: Codable, Identifiable, Equatable {
+    var id: String { bundleIdentifier ?? path }
+    var name: String
+    var path: String
+    var bundleIdentifier: String?
+    var disableShortcuts: Bool = true
+}
+
+enum ProfileKind: String, Codable {
+    case dock
+    case switcher
+    case custom
+}
+
+struct AppProfile: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var kind: ProfileKind
+    var includeFinderFirst: Bool = true
+    var excludeNotRunning: Bool = false
+    var shortcutLayout: ShortcutLayoutStyle = .classicMixed
+    var shortcutSequence: String = KeyCodeMap.defaultSequence
+    var maxItems: Int = 20
+    var customApps: [AppItemRef] = []
+    var excludedApps: [AppItemRef] = []
+
+    static func defaultDockProfile() -> AppProfile {
+        AppProfile(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+            name: "程序坞",
+            kind: .dock,
+            includeFinderFirst: true,
+            excludeNotRunning: false,
+            shortcutLayout: .classicMixed,
+            shortcutSequence: KeyCodeMap.defaultSequence,
+            maxItems: 20
+        )
+    }
+
+    static func defaultSwitcherProfile() -> AppProfile {
+        AppProfile(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+            name: "切换器",
+            kind: .switcher,
+            includeFinderFirst: true,
+            excludeNotRunning: false,
+            shortcutLayout: .classicMixed,
+            shortcutSequence: KeyCodeMap.defaultSequence,
+            maxItems: 20
+        )
+    }
+
+    static func defaultCustomProfile() -> AppProfile {
+        AppProfile(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!,
+            name: "自定义配置 1",
+            kind: .custom,
+            includeFinderFirst: false,
+            excludeNotRunning: false,
+            shortcutLayout: .classicMixed,
+            shortcutSequence: KeyCodeMap.defaultSequence,
+            maxItems: 20
+        )
+    }
+}
+
+// MARK: - Usage Statistics
+
+struct UsageStats: Codable, Equatable {
+    var totalSwitches: Int = 0
+    var dailyCounts: [String: Int] = [:]
+    var appCounts: [String: AppUsageEntry] = [:]
+    var triggerCounts: [String: Int] = [:]
+    var firstRecordedDate: Date = Date()
+
+    struct AppUsageEntry: Codable, Equatable, Identifiable {
+        var id: String { path }
+        var name: String
+        var path: String
+        var bundleIdentifier: String?
+        var count: Int
+    }
+
+    static func todayKey(from date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    var todayCount: Int {
+        dailyCounts[Self.todayKey()] ?? 0
+    }
+}
+
+// MARK: - Persisted Configuration Root
+
+struct AppConfig: Codable, Equatable {
+    // General
+    var showMenuBarIcon: Bool = true
+    var launchAtLogin: Bool = false
+    var showToastFeedback: Bool = true
+
+    // Advanced - Display timing
+    var displayScreen: DisplayScreenOption = .active
+    var showDelaySeconds: Double = 0.2         // 0...2.0, > 2.0 means "从不"
+    var autoHideSeconds: Double = 0.0          // 0 means "从不", 0.5...4.0
+
+    // Triggers (Each trigger targets either 切换条 or 环形轮盘; a presentation is active iff at least one trigger is enabled for it!)
+    var primaryTrigger: TriggerBinding = TriggerBinding(
+        id: UUID(uuidString: "10000000-0000-0000-0000-000000000001")!,
+        mode: .hold,
+        modifiers: [.option, .command],
+        side: .any,
+        presentation: .bar,
+        targetProfileID: nil,
+        isEnabled: true,
+        isPrimary: true
+    )
+    var extraTriggers: [TriggerBinding] = [
+        TriggerBinding(
+            id: UUID(uuidString: "10000000-0000-0000-0000-000000000002")!,
+            mode: .doubleTapToggle,
+            modifiers: [.command],
+            side: .leftOnly,
+            presentation: .bar,
+            targetProfileID: nil,
+            isEnabled: true,
+            isPrimary: false
+        ),
+        TriggerBinding(
+            id: UUID(uuidString: "10000000-0000-0000-0000-000000000003")!,
+            mode: .hold,
+            modifiers: [.command],
+            side: .rightOnly,
+            presentation: .ring,
+            targetProfileID: nil,
+            isEnabled: true,
+            isPrimary: false
+        ),
+        TriggerBinding(
+            id: UUID(uuidString: "10000000-0000-0000-0000-000000000004")!,
+            mode: .doubleTapToggle,
+            modifiers: [.option],
+            side: .any,
+            presentation: .bar,
+            targetProfileID: nil,
+            isEnabled: false,
+            isPrimary: false
+        ),
+        TriggerBinding(
+            id: UUID(uuidString: "10000000-0000-0000-0000-000000000005")!,
+            mode: .doubleTapToggle,
+            modifiers: [.control],
+            side: .any,
+            presentation: .ring,
+            targetProfileID: nil,
+            isEnabled: false,
+            isPrimary: false
+        )
+    ]
+    var doubleTapIntervalMs: Double = 320.0
+    var maxTapDurationMs: Double = 280.0
+    var multiDigitTimeoutMs: Double = 300.0
+    var doubleTapPrimaryTogglesPause: Bool = false
+
+    // Activation policy
+    var frontmostAction: FrontmostAppAction = .hideApp
+    var switchHoveredOnRelease: Bool = false
+    var allowArrowKeyNavigation: Bool = true
+
+    // Appearance
+    var appearance: AppearanceSettings = .defaultValue
+
+    // Silent mode
+    var silentModeApps: [SilentModeApp] = []
+
+    // Profiles
+    var profiles: [AppProfile] = [
+        .defaultDockProfile(),
+        .defaultSwitcherProfile(),
+        .defaultCustomProfile()
+    ]
+    var activeProfileID: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+}
+
+// MARK: - Runtime Resolved App Entry
+
+struct ResolvedAppEntry: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let path: String
+    let bundleIdentifier: String?
+    let shortcutKey: String
+    let isRunning: Bool
+    let isFrontmost: Bool
+}
