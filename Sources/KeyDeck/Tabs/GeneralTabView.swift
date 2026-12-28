@@ -44,7 +44,9 @@ struct GeneralTabView: View {
                                 .font(.system(size: 13.5, weight: .semibold))
                             Text(
                                 store.accessibilityGranted
-                                    ? (store.isEventTapRunning ? "全局键盘与指针监听正常运行中，随时响应触发按键。" : "权限已授予，正在启动监听服务…")
+                                    ? (store.isSecureInputActive
+                                        ? "系统当前处于安全输入模式（如密码框或终端安全输入），退出后会自动恢复监听。"
+                                        : (store.isEventTapRunning ? "全局键盘与指针监听正常运行中，锁屏解锁或休眠唤醒后将自动热恢复。" : "权限已授予，正在启动监听服务…"))
                                     : "请在「系统设置 → 隐私与安全性 → 辅助功能」中启用「瞬切 KeyDeck」，授权后自动生效。"
                             )
                             .font(.system(size: 12))

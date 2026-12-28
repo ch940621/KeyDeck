@@ -96,6 +96,7 @@ final class SettingsStore: ObservableObject {
     @Published var isTemporarilyPaused: Bool = false
     @Published var accessibilityGranted: Bool = false
     @Published var isEventTapRunning: Bool = false
+    @Published var isSecureInputActive: Bool = false
 
     // Non-@Published hot runtime state so normal app switching NEVER triggers Settings UI re-renders!
     private var mruAppIdentifiers: [String] = []

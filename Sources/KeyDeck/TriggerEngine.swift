@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Foundation
 
 // MARK: - Trigger Engine Delegate
@@ -35,6 +36,15 @@ final class TriggerEngine {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var pressedKeyCodes = Set<UInt16>()
+
+    // System lifecycle, App Nap guard, and tap health watchdog
+    private var appNapActivity: NSObjectProtocol?
+    private var healthTimer: Timer?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var distributedObservers: [NSObjectProtocol] = []
+    private var recoveryWorkItems: [DispatchWorkItem] = []
+    private var isScreenLockedOrAsleep: Bool = false
+    private var lastEventReceivedAt: TimeInterval = 0
 
     // Per-binding double-tap state machine
     private enum TapState {
@@ -72,7 +82,26 @@ final class TriggerEngine {
 
     @discardableResult
     func start() -> Bool {
-        guard eventTap == nil else { return true }
+        installSystemLifecycleObserversIfNeeded()
+        beginAppNapGuardIfNeeded()
+        startHealthWatchdogIfNeeded()
+
+        if let tap = eventTap {
+            if CFMachPortIsValid(tap) {
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    CGEvent.tapEnable(tap: tap, enable: true)
+                }
+                if CGEvent.tapIsEnabled(tap: tap) {
+                    Task { @MainActor in
+                        SettingsStore.shared.isEventTapRunning = true
+                    }
+                    return true
+                }
+            }
+            // Existing Mach port is invalid or refused re-enable -> tear down and recreate cleanly
+            teardownEventTapOnly()
+        }
+
         guard AppActivator.isAccessibilityTrusted(prompt: false) else {
             Task { @MainActor in
                 SettingsStore.shared.isEventTapRunning = false
@@ -114,6 +143,7 @@ final class TriggerEngine {
 
         self.eventTap = tap
         self.runLoopSource = source
+        self.lastEventReceivedAt = ProcessInfo.processInfo.systemUptime
 
         Task { @MainActor in
             SettingsStore.shared.isEventTapRunning = true
@@ -122,13 +152,26 @@ final class TriggerEngine {
     }
 
     func stop() {
-        cancelAllTimers()
-        pressedKeyCodes.removeAll()
-        tapStates.removeAll()
-        pauseToggleTapState = .idle
-        activeSession = nil
-        clearPendingDigits(notifyDelegate: true)
+        cancelRecoveryWorkItems()
+        stopHealthWatchdog()
+        endAppNapGuard()
+        clearTransientInputState(hideOverlay: false)
+        teardownEventTapOnly()
 
+        Task { @MainActor in
+            SettingsStore.shared.isEventTapRunning = false
+        }
+    }
+
+    /// Tears down and recreates the CGEventTap cleanly (essential after lock/unlock, sleep/wake, or WindowServer tap invalidation).
+    @discardableResult
+    func restartEventTap() -> Bool {
+        clearTransientInputState(hideOverlay: true)
+        teardownEventTapOnly()
+        return start()
+    }
+
+    private func teardownEventTapOnly() {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
@@ -138,10 +181,181 @@ final class TriggerEngine {
         }
         eventTap = nil
         runLoopSource = nil
+    }
 
-        Task { @MainActor in
-            SettingsStore.shared.isEventTapRunning = false
+    private func clearTransientInputState(hideOverlay: Bool) {
+        cancelAllTimers()
+        pressedKeyCodes.removeAll()
+        tapStates.removeAll()
+        pauseToggleTapState = .idle
+        holdWasInvalidatedByKey = false
+        let hadSession = (activeSession != nil)
+        activeSession = nil
+        clearPendingDigits(notifyDelegate: true)
+        if hideOverlay && hadSession {
+            Task { @MainActor [weak self] in
+                self?.delegate?.triggerEngineDidRequestHide(switchHoveredIfEnabled: false)
+            }
         }
+    }
+
+    // MARK: - App Nap Guard, Health Watchdog & Sleep / Lock-Screen Recovery
+
+    private func beginAppNapGuardIfNeeded() {
+        guard appNapActivity == nil else { return }
+        // Prevents macOS App Nap from throttling the main RunLoop & causing CGEventTap timeouts,
+        // while still allowing normal idle system sleep so battery life is unaffected.
+        appNapActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Maintain responsive global keyboard event tap"
+        )
+    }
+
+    private func endAppNapGuard() {
+        if let token = appNapActivity {
+            ProcessInfo.processInfo.endActivity(token)
+            appNapActivity = nil
+        }
+    }
+
+    private func startHealthWatchdogIfNeeded() {
+        guard healthTimer == nil else { return }
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            self?.verifyEventTapHealth()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
+    }
+
+    private func stopHealthWatchdog() {
+        healthTimer?.invalidate()
+        healthTimer = nil
+    }
+
+    private func verifyEventTapHealth() {
+        let secureInput = IsSecureEventInputEnabled()
+        Task { @MainActor in
+            if SettingsStore.shared.isSecureInputActive != secureInput {
+                SettingsStore.shared.isSecureInputActive = secureInput
+            }
+        }
+
+        guard !isScreenLockedOrAsleep else { return }
+        guard AppActivator.isAccessibilityTrusted(prompt: false) else {
+            if eventTap != nil {
+                teardownEventTapOnly()
+                Task { @MainActor in
+                    SettingsStore.shared.isEventTapRunning = false
+                }
+            }
+            return
+        }
+
+        // Self-heal dead or silently-disabled Mach ports
+        if let tap = eventTap {
+            if !CFMachPortIsValid(tap) {
+                NSLog("KeyDeck: CGEventTap Mach port became invalid; rebuilding.")
+                _ = restartEventTap()
+            } else if !CGEvent.tapIsEnabled(tap: tap) {
+                NSLog("KeyDeck: CGEventTap was disabled; re-enabling.")
+                CGEvent.tapEnable(tap: tap, enable: true)
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    NSLog("KeyDeck: CGEventTap re-enable failed; rebuilding.")
+                    _ = restartEventTap()
+                }
+            }
+        } else {
+            _ = start()
+        }
+
+        // Self-heal any orphaned non-hold session if overlay is no longer visible
+        MainActor.assumeIsolated {
+            if let session = activeSession,
+               !session.isHoldMode,
+               !session.silentHUD,
+               delegate?.triggerEngineIsOverlayVisible() == false {
+                resetSessionState()
+            }
+        }
+    }
+
+    private func installSystemLifecycleObserversIfNeeded() {
+        guard workspaceObservers.isEmpty && distributedObservers.isEmpty else { return }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let suspendNames: [NSNotification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ]
+        for name in suspendNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.handleSystemSuspended(reason: name.rawValue)
+            }
+            workspaceObservers.append(obs)
+        }
+
+        let resumeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
+        ]
+        for name in resumeNames {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.handleSystemResumed(reason: name.rawValue)
+            }
+            workspaceObservers.append(obs)
+        }
+
+        let distCenter = DistributedNotificationCenter.default()
+        let lockObs = distCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemSuspended(reason: "screenIsLocked")
+        }
+        let unlockObs = distCenter.addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemResumed(reason: "screenIsUnlocked")
+        }
+        distributedObservers.append(contentsOf: [lockObs, unlockObs])
+    }
+
+    private func handleSystemSuspended(reason: String) {
+        isScreenLockedOrAsleep = true
+        cancelRecoveryWorkItems()
+        clearTransientInputState(hideOverlay: true)
+    }
+
+    private func handleSystemResumed(reason: String) {
+        isScreenLockedOrAsleep = false
+        cancelRecoveryWorkItems()
+        clearTransientInputState(hideOverlay: true)
+
+        // Rebuild CGEventTap at staggered intervals because macOS WindowServer & Secure Input
+        // can take 0.3–1.5s after Touch ID / password unlock to stabilize the session event stream.
+        for delay in [0.35, 1.5] {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, !self.isScreenLockedOrAsleep else { return }
+                guard AppActivator.isAccessibilityTrusted(prompt: false) else { return }
+                if delay < 0.5 {
+                    _ = self.restartEventTap()
+                } else {
+                    self.verifyEventTapHealth()
+                }
+            }
+            recoveryWorkItems.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    private func cancelRecoveryWorkItems() {
+        for item in recoveryWorkItems { item.cancel() }
+        recoveryWorkItems.removeAll()
     }
 
     func resetSessionState() {
@@ -175,9 +389,16 @@ final class TriggerEngine {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
+                if !CGEvent.tapIsEnabled(tap: tap) {
+                    DispatchQueue.main.async { [weak self] in
+                        _ = self?.restartEventTap()
+                    }
+                }
             }
             return Unmanaged.passUnretained(event)
         }
+
+        lastEventReceivedAt = ProcessInfo.processInfo.systemUptime
 
         switch type {
         case .flagsChanged:
@@ -308,6 +529,14 @@ final class TriggerEngine {
             let store = SettingsStore.shared
             let config = store.config
 
+            // Self-heal any orphaned non-hold session if overlay is no longer on screen
+            if let session = activeSession,
+               !session.isHoldMode,
+               !session.silentHUD,
+               delegate?.triggerEngineIsOverlayVisible() == false {
+                resetSessionState()
+            }
+
             if pressedKeyCodes.isEmpty {
                 holdWasInvalidatedByKey = false
             }
@@ -407,7 +636,8 @@ final class TriggerEngine {
     ) -> Bool {
         let state = tapStates[binding.id] ?? .idle
         let maxInterval = config.doubleTapIntervalMs / 1000.0
-        let maxTapDur = config.maxTapDurationMs / 1000.0
+        // Scale single-tap duration tolerance comfortably with user's double-tap interval (360ms..450ms)
+        let maxTapDur = min(0.45, max(config.maxTapDurationMs / 1000.0, max(0.36, maxInterval * 0.85)))
 
         let empty = pressedKeyCodes.isEmpty
         let exact = matchesExactly(binding)
@@ -427,6 +657,9 @@ final class TriggerEngine {
                 } else {
                     tapStates[binding.id] = .idle
                 }
+            } else if now - downAt > maxTapDur * 3 {
+                // Discard stale press leftover from before sleep/lock/Secure Input
+                tapStates[binding.id] = subset ? .firstPress(downAt: now, sawExact: exact, invalidated: false) : .idle
             } else if exact {
                 tapStates[binding.id] = .firstPress(downAt: downAt, sawExact: true, invalidated: invalidated)
             } else if !subset {
@@ -961,7 +1194,11 @@ final class TriggerEngine {
 
         MainActor.assumeIsolated {
             guard let session = activeSession, !session.isHoldMode else { return }
-            guard let frame = delegate?.triggerEngineOverlayFrame() else { return }
+            guard let frame = delegate?.triggerEngineOverlayFrame() else {
+                // Overlay is not visible -> self-heal orphaned toggle session instead of leaving it stuck
+                endActiveSession(switchHovered: false)
+                return
+            }
             let mouseLoc = NSEvent.mouseLocation
             if !frame.insetBy(dx: -8, dy: -8).contains(mouseLoc) {
                 endActiveSession(switchHovered: false)

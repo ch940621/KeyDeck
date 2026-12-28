@@ -141,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
             statusText = "状态：等待辅助功能权限"
         } else if store.isTemporarilyPaused {
             statusText = "状态：已临时暂停"
+        } else if store.isSecureInputActive {
+            statusText = "状态：系统安全输入模式（暂停监听）"
         } else if store.isEventTapRunning {
             statusText = "运行中 · \(store.activeTriggerSummary)"
         } else {
@@ -191,11 +193,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
 
         menu.addItem(.separator())
 
-        // Pause / Resume
+        // Pause / Resume + Manual Tap Reconnect
         let pauseTitle = store.isTemporarilyPaused ? "恢复瞬切 KeyDeck" : "暂停瞬切 KeyDeck"
         let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(menuTogglePause), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(pauseItem)
+
+        if store.accessibilityGranted {
+            let reconnectItem = NSMenuItem(title: "重连快捷键监听", action: #selector(menuReconnectEventTap), keyEquivalent: "")
+            reconnectItem.target = self
+            menu.addItem(reconnectItem)
+        }
 
         if !store.accessibilityGranted {
             let authItem = NSMenuItem(title: "授予辅助功能权限…", action: #selector(menuRequestPermission), keyEquivalent: "")
@@ -242,6 +250,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
         }
         if store.config.showToastFeedback {
             overlay.showToast(store.isTemporarilyPaused ? "瞬切 KeyDeck 已暂停" : "瞬切 KeyDeck 已恢复")
+        }
+    }
+
+    @objc private func menuReconnectEventTap() {
+        let ok = engine.restartEventTap()
+        if store.config.showToastFeedback {
+            overlay.showToast(ok ? "快捷键监听已重新连接" : "重连失败，请检查辅助功能权限")
         }
     }
 
