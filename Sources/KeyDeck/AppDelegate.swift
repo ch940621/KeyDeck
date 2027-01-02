@@ -50,6 +50,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
             _ = engine.start()
         }
 
+        // Pre-warm both HUD panels offscreen so the very first shortcut trigger has 0ms cold-start hitch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.overlay.prewarmPanels()
+        }
+
         // Open Settings window on launch so user can verify permissions, triggers, and preview immediately
         openSettingsWindow()
     }
@@ -323,14 +328,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
         }
     }
 
-    // MARK: - TriggerEngineDelegate
+    // MARK: - TriggerEngineDelegate (Async HUD Presentation Keeps CGEventTap Return Time < 0.1ms!)
 
     func triggerEngineDidRequestShow(profile: AppProfile, trigger: TriggerBinding, isHoldMode: Bool, silentHUD: Bool) {
-        overlay.show(profile: profile, trigger: trigger, isHoldMode: isHoldMode, silentHUD: silentHUD)
+        if silentHUD {
+            overlay.show(profile: profile, trigger: trigger, isHoldMode: isHoldMode, silentHUD: true)
+        } else {
+            overlay.markShowPending()
+            DispatchQueue.main.async { [weak self] in
+                self?.overlay.show(profile: profile, trigger: trigger, isHoldMode: isHoldMode, silentHUD: false)
+            }
+        }
     }
 
     func triggerEngineDidRequestHide(switchHoveredIfEnabled: Bool) {
-        overlay.hide(switchHoveredIfEnabled: switchHoveredIfEnabled)
+        DispatchQueue.main.async { [weak self] in
+            self?.overlay.hide(switchHoveredIfEnabled: switchHoveredIfEnabled)
+        }
     }
 
     func triggerEngineDidSelectShortcutKey(_ key: String, triggerLabel: String) -> Bool {

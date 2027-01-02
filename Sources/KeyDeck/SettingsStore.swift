@@ -70,6 +70,83 @@ final class TapTestFeedbackState: ObservableObject {
     private init() {}
 }
 
+// MARK: - Isolated Usage Statistics Store (App switching NEVER triggers Settings UI redraws!)
+
+@MainActor
+final class UsageStore: ObservableObject {
+    static let shared = UsageStore()
+
+    @Published var usage: UsageStats = UsageStats()
+
+    private let supportDirectory: URL
+    private let usageURL: URL
+    private let ioQueue = DispatchQueue(label: "com.local.keydeck.usage.io", qos: .utility)
+    private var saveWorkItem: DispatchWorkItem?
+
+    private init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
+        self.supportDirectory = appSupport.appendingPathComponent("KeyDeck", isDirectory: true)
+        self.usageURL = supportDirectory.appendingPathComponent("usage.json")
+        load()
+    }
+
+    private func load() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let data = try? Data(contentsOf: usageURL),
+           let loaded = try? decoder.decode(UsageStats.self, from: data) {
+            self.usage = loaded
+        }
+    }
+
+    func recordSwitch(to entry: ResolvedAppEntry, triggerLabel: String) {
+        usage.totalSwitches += 1
+        let dayKey = UsageStats.todayKey()
+        usage.dailyCounts[dayKey, default: 0] += 1
+
+        var appEntry = usage.appCounts[entry.path] ?? UsageStats.AppUsageEntry(
+            name: entry.name,
+            path: entry.path,
+            bundleIdentifier: entry.bundleIdentifier,
+            count: 0
+        )
+        appEntry.count += 1
+        usage.appCounts[entry.path] = appEntry
+        usage.triggerCounts[triggerLabel, default: 0] += 1
+        scheduleSave()
+    }
+
+    func resetUsage() {
+        usage = UsageStats()
+        saveNow()
+    }
+
+    private func scheduleSave() {
+        saveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.saveNow()
+        }
+        saveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: item)
+    }
+
+    func saveNow() {
+        let snapshot = usage
+        let dir = supportDirectory
+        let url = usageURL
+        ioQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+}
+
 // MARK: - Main Settings Store
 
 @MainActor
@@ -86,13 +163,6 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    @Published var usage: UsageStats {
-        didSet {
-            guard !isLoading else { return }
-            scheduleSaveUsage()
-        }
-    }
-
     @Published var isTemporarilyPaused: Bool = false
     @Published var accessibilityGranted: Bool = false
     @Published var isEventTapRunning: Bool = false
@@ -100,16 +170,17 @@ final class SettingsStore: ObservableObject {
 
     // Non-@Published hot runtime state so normal app switching NEVER triggers Settings UI re-renders!
     private var mruAppIdentifiers: [String] = []
+    private var cachedDockApps: [AppItemRef] = []
+    private var cachedDockPlistMtime: Date = .distantPast
+    private let diskIOQueue = DispatchQueue(label: "com.local.keydeck.config.io", qos: .utility)
 
     let supportDirectory: URL
     let configURL: URL
-    let usageURL: URL
 
     private var isLoading = false
     private var isApplyingCloudSync = false
     private(set) var lastLocalEditDate: Date = Date()
     private var saveConfigWorkItem: DispatchWorkItem?
-    private var saveUsageWorkItem: DispatchWorkItem?
     private var cloudSyncTimer: Timer?
     private var workspaceObserver: NSObjectProtocol?
     private var launchObserver: NSObjectProtocol?
@@ -121,10 +192,8 @@ final class SettingsStore: ObservableObject {
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support", isDirectory: true)
         self.supportDirectory = appSupport.appendingPathComponent("KeyDeck", isDirectory: true)
         self.configURL = supportDirectory.appendingPathComponent("config.json")
-        self.usageURL = supportDirectory.appendingPathComponent("usage.json")
 
         self.config = AppConfig()
-        self.usage = UsageStats()
 
         ensureDirectoryExists()
         loadAll()
@@ -141,9 +210,10 @@ final class SettingsStore: ObservableObject {
             }
         }
 
-        // Pre-warm icons for running apps and preview apps
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        // Pre-warm icons and Dock cache shortly after launch
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             self?.prewarmCommonIcons()
+            _ = self?.readDockApps()
         }
     }
 
@@ -204,11 +274,6 @@ final class SettingsStore: ObservableObject {
                 ?? config.profiles.first?.id
                 ?? AppProfile.defaultSwitcherProfile().id
         }
-
-        if let data = try? Data(contentsOf: usageURL),
-           let loadedUsage = try? decoder.decode(UsageStats.self, from: data) {
-            self.usage = loadedUsage
-        }
     }
 
     private func scheduleSaveConfig() {
@@ -217,20 +282,25 @@ final class SettingsStore: ObservableObject {
             self?.saveConfigNow()
         }
         saveConfigWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
     }
 
     func saveConfigNow() {
-        ensureDirectoryExists()
         var snapshot = config
         snapshot.configUpdatedAt = lastLocalEditDate
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(snapshot) {
-            try? data.write(to: configURL, options: .atomic)
+        let dir = supportDirectory
+        let url = configURL
+        let shouldPushCloud = snapshot.iCloudSyncEnabled && !isApplyingCloudSync
+        diskIOQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
-        if snapshot.iCloudSyncEnabled && !isApplyingCloudSync {
+        if shouldPushCloud {
             CloudSyncManager.shared.pushToCloud(snapshot)
         }
     }
@@ -243,13 +313,16 @@ final class SettingsStore: ObservableObject {
         isApplyingCloudSync = false
         isLoading = false
 
-        // Persist locally without re-pushing back to cloud
-        ensureDirectoryExists()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(synced) {
-            try? data.write(to: configURL, options: .atomic)
+        let dir = supportDirectory
+        let url = configURL
+        diskIOQueue.async {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(synced) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -271,31 +344,13 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    private func scheduleSaveUsage() {
-        saveUsageWorkItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.saveUsageNow()
-        }
-        saveUsageWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
-    }
-
-    func saveUsageNow() {
-        ensureDirectoryExists()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(usage) {
-            try? data.write(to: usageURL, options: .atomic)
-        }
-    }
-
     // MARK: - Accessibility
 
     func refreshAccessibilityStatus() {
         let granted = AppActivator.isAccessibilityTrusted(prompt: false)
         if granted != accessibilityGranted {
             accessibilityGranted = granted
+            reschedulePermissionWatcher()
         }
     }
 
@@ -307,7 +362,14 @@ final class SettingsStore: ObservableObject {
     }
 
     private func startPermissionWatcher() {
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        reschedulePermissionWatcher()
+    }
+
+    private func reschedulePermissionWatcher() {
+        permissionTimer?.invalidate()
+        // Poll rapidly (1.5s) while waiting for initial grant, then relax to 12s once trusted (eliminates idle IPC jitter)
+        let interval: TimeInterval = accessibilityGranted ? 12.0 : 1.5
+        permissionTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshAccessibilityStatus()
             }
@@ -548,6 +610,9 @@ final class SettingsStore: ObservableObject {
                 if !self.mruAppIdentifiers.contains(key) {
                     self.mruAppIdentifiers.append(key)
                 }
+                if let path = app.bundleURL?.path {
+                    _ = IconCache.shared.icon(for: path)
+                }
             }
         }
 
@@ -768,14 +833,20 @@ final class SettingsStore: ObservableObject {
         return resolved
     }
 
-    // MARK: - Read macOS Dock Plist
+    // MARK: - Read macOS Dock Plist (Mtime-Cached for 0ms Popup!)
 
     func readDockApps() -> [AppItemRef] {
         let plistPath = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Preferences/com.apple.dock.plist")
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: plistPath.path),
+           let mtime = attrs[.modificationDate] as? Date,
+           !cachedDockApps.isEmpty && mtime == cachedDockPlistMtime {
+            return cachedDockApps
+        }
+
         guard let dict = NSDictionary(contentsOf: plistPath),
               let persistentApps = dict["persistent-apps"] as? [[String: Any]] else {
-            return []
+            return cachedDockApps
         }
 
         var items: [AppItemRef] = []
@@ -798,6 +869,11 @@ final class SettingsStore: ObservableObject {
 
             items.append(AppItemRef(name: cleanName, path: path, bundleIdentifier: bundle?.bundleIdentifier))
         }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: plistPath.path),
+           let mtime = attrs[.modificationDate] as? Date {
+            cachedDockPlistMtime = mtime
+        }
+        cachedDockApps = items
         return items
     }
 
@@ -805,27 +881,16 @@ final class SettingsStore: ObservableObject {
         IconCache.shared.icon(for: path)
     }
 
-    // MARK: - Usage Recording
-
     func recordSwitch(to entry: ResolvedAppEntry, triggerLabel: String) {
-        usage.totalSwitches += 1
-        let dayKey = UsageStats.todayKey()
-        usage.dailyCounts[dayKey, default: 0] += 1
-
-        var appEntry = usage.appCounts[entry.path] ?? UsageStats.AppUsageEntry(
-            name: entry.name,
-            path: entry.path,
-            bundleIdentifier: entry.bundleIdentifier,
-            count: 0
-        )
-        appEntry.count += 1
-        usage.appCounts[entry.path] = appEntry
-        usage.triggerCounts[triggerLabel, default: 0] += 1
+        UsageStore.shared.recordSwitch(to: entry, triggerLabel: triggerLabel)
     }
 
     func resetUsage() {
-        usage = UsageStats()
-        saveUsageNow()
+        UsageStore.shared.resetUsage()
+    }
+
+    func saveUsageNow() {
+        UsageStore.shared.saveNow()
     }
 
     func resetAppearanceDefaults() {

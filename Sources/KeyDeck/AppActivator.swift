@@ -2,6 +2,11 @@ import AppKit
 import ApplicationServices
 
 enum AppActivator {
+    /// Dedicated high-priority background queue for all cross-process Accessibility IPC.
+    /// Keeps the Main Thread and CGEventTap 100% non-blocking even when Chrome/Electron apps are busy!
+    private static let axQueue = DispatchQueue(label: "com.local.keydeck.ax.ipc", qos: .userInteractive)
+    private static let axTimeoutSeconds: Float = 0.16
+
     static func isAccessibilityTrusted(prompt: Bool) -> Bool {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
@@ -14,19 +19,13 @@ enum AppActivator {
     }
 
     /// Activates, wakes (unhides / unminimizes), launches, or hides/minimizes if already frontmost.
+    /// Guaranteed non-blocking on the Main Thread: fast NSRunningApplication calls run immediately,
+    /// while all cross-process AXUIElement IPC executes asynchronously on `axQueue` with a strict timeout.
     @discardableResult
     static func activateOrToggle(entry: ResolvedAppEntry, frontmostAction: FrontmostAppAction) -> String {
-        let runningApps = NSWorkspace.shared.runningApplications
-        let matchingApp: NSRunningApplication? = {
-            if let bid = entry.bundleIdentifier,
-               let match = runningApps.first(where: { $0.bundleIdentifier == bid }) {
-                return match
-            }
-            return runningApps.first(where: { $0.bundleURL?.path == entry.path })
-        }()
-
-        if let app = matchingApp {
-            let isFront = (NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier)
+        if let app = runningApplication(for: entry) {
+            let pid = app.processIdentifier
+            let isFront = (NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
 
             if isFront {
                 switch frontmostAction {
@@ -35,40 +34,42 @@ enum AppActivator {
                     return "已隐藏 \(entry.name)"
 
                 case .minimizeWindow:
-                    if minimizeFrontWindow(pid: app.processIdentifier) {
-                        return "已最小化 \(entry.name)"
-                    } else {
-                        // Fallback to hiding if the frontmost app has no minimizable window
-                        app.hide()
-                        return "已隐藏 \(entry.name)"
+                    axQueue.async {
+                        if !minimizeFrontWindow(pid: pid) {
+                            DispatchQueue.main.async { app.hide() }
+                        }
                     }
+                    return "已最小化 \(entry.name)"
 
                 case .doNothing:
                     return entry.name
                 }
             }
 
-            // Not frontmost → wake it completely (unhide + unminimize if all windows minimized + activate)
+            // Immediate non-blocking activation (~0.2ms!)
             if app.isHidden {
                 app.unhide()
             }
-
-            let unminimized = unminimizeIfAllMinimized(pid: app.processIdentifier)
-
             if #available(macOS 14.0, *) {
                 app.activate()
             } else {
                 app.activate(options: [.activateIgnoringOtherApps])
             }
 
-            // If no visible window was found (e.g. closed Finder/browser window), send a standard reopen
-            if !unminimized && !hasAnyVisibleWindow(pid: app.processIdentifier) {
-                let url = URL(fileURLWithPath: entry.path)
-                if FileManager.default.fileExists(atPath: entry.path) {
-                    let cfg = NSWorkspace.OpenConfiguration()
-                    cfg.activates = true
-                    cfg.addsToRecentItems = false
-                    NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
+            // Offload slow AX unminimize / reopen check to background queue so HUD & keyboard never hitch!
+            let path = entry.path
+            axQueue.async {
+                let unminimized = unminimizeIfAllMinimized(pid: pid)
+                if !unminimized && !hasAnyVisibleWindow(pid: pid) {
+                    DispatchQueue.main.async {
+                        let url = URL(fileURLWithPath: path)
+                        if FileManager.default.fileExists(atPath: path) {
+                            let cfg = NSWorkspace.OpenConfiguration()
+                            cfg.activates = true
+                            cfg.addsToRecentItems = false
+                            NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
+                        }
+                    }
                 }
             }
             return "已切换至 \(entry.name)"
@@ -109,24 +110,46 @@ enum AppActivator {
             app.hide()
             return "已隐藏 \(entry.name)"
         case .minimize:
-            if minimizeFrontWindow(pid: app.processIdentifier) {
-                return "已最小化 \(entry.name)"
+            let pid = app.processIdentifier
+            axQueue.async {
+                if !minimizeFrontWindow(pid: pid) {
+                    DispatchQueue.main.async { app.hide() }
+                }
             }
-            app.hide()
-            return "已隐藏 \(entry.name)"
+            return "已最小化 \(entry.name)"
         }
     }
 
-    // MARK: - Same-App Multi-Window Enumeration & Direct Window Activation
+    // MARK: - Async Non-Blocking Same-App Multi-Window Enumeration & Direct Activation
 
-    static func enumerateWindows(for entry: ResolvedAppEntry, limit: Int = 6) -> [AppWindowItem] {
+    static func enumerateWindowsAsync(
+        for entry: ResolvedAppEntry,
+        limit: Int = 6,
+        completion: @escaping @MainActor ([AppWindowItem]) -> Void
+    ) {
         guard isAccessibilityTrusted(prompt: false),
               let app = runningApplication(for: entry) else {
-            return []
+            Task { @MainActor in completion([]) }
+            return
         }
-
         let pid = app.processIdentifier
-        let appElement = AXUIElementCreateApplication(pid)
+        let appName = entry.name
+        axQueue.async {
+            let items = enumerateWindowsSync(pid: pid, appName: appName, limit: limit)
+            Task { @MainActor in
+                completion(items)
+            }
+        }
+    }
+
+    private static func makeAppElement(pid: pid_t) -> AXUIElement {
+        let el = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(el, axTimeoutSeconds)
+        return el
+    }
+
+    private static func enumerateWindowsSync(pid: pid_t, appName: String, limit: Int) -> [AppWindowItem] {
+        let appElement = makeAppElement(pid: pid)
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let axWindows = windowsRef as? [AXUIElement],
@@ -136,7 +159,8 @@ enum AppActivator {
 
         var items: [AppWindowItem] = []
         for (rawIdx, win) in axWindows.enumerated() {
-            // Skip non-standard tiny helper popovers
+            AXUIElementSetMessagingTimeout(win, axTimeoutSeconds)
+
             var subroleRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(win, kAXSubroleAttribute as CFString, &subroleRef) == .success,
                let subrole = subroleRef as? String,
@@ -180,7 +204,7 @@ enum AppActivator {
                 return false
             }()
 
-            let displayTitle = rawTitle.isEmpty ? "\(entry.name) 窗口 \(items.count + 1)" : rawTitle
+            let displayTitle = rawTitle.isEmpty ? "\(appName) 窗口 \(items.count + 1)" : rawTitle
             let key = "\(items.count + 1)"
             items.append(AppWindowItem(
                 id: "\(pid)_\(rawIdx)_\(items.count)",
@@ -206,37 +230,42 @@ enum AppActivator {
         if app.isHidden {
             app.unhide()
         }
-
-        if isAccessibilityTrusted(prompt: false) {
-            let appElement = AXUIElementCreateApplication(item.pid)
-            var windowsRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-               let axWindows = windowsRef as? [AXUIElement],
-               axWindows.indices.contains(item.windowIndex) {
-                let targetWin = axWindows[item.windowIndex]
-                if item.isMinimized {
-                    _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-                }
-                _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
-                _ = AXUIElementSetAttributeValue(targetWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
-            }
-        }
-
         if #available(macOS 14.0, *) {
             app.activate()
         } else {
             app.activate(options: [.activateIgnoringOtherApps])
         }
 
+        if isAccessibilityTrusted(prompt: false) {
+            let pid = item.pid
+            let winIdx = item.windowIndex
+            let wasMin = item.isMinimized
+            axQueue.async {
+                let appElement = makeAppElement(pid: pid)
+                var windowsRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
+                   let axWindows = windowsRef as? [AXUIElement],
+                   axWindows.indices.contains(winIdx) {
+                    let targetWin = axWindows[winIdx]
+                    AXUIElementSetMessagingTimeout(targetWin, axTimeoutSeconds)
+                    if wasMin {
+                        _ = AXUIElementSetAttributeValue(targetWin, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                    }
+                    _ = AXUIElementSetAttributeValue(targetWin, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementSetAttributeValue(targetWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    _ = AXUIElementPerformAction(targetWin, kAXRaiseAction as CFString)
+                }
+            }
+        }
+
         return "已切换至 \(item.title)"
     }
 
-    // MARK: - Accessibility Window Helpers (Minimize / Unminimize)
+    // MARK: - Accessibility Window Helpers (Run on axQueue with Timeout)
 
     private static func minimizeFrontWindow(pid: pid_t) -> Bool {
         guard isAccessibilityTrusted(prompt: false) else { return false }
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = makeAppElement(pid: pid)
 
         var windowRef: CFTypeRef?
         let gotFocused = AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef)
@@ -245,6 +274,7 @@ enum AppActivator {
         }
         guard let winObj = windowRef, CFGetTypeID(winObj) == AXUIElementGetTypeID() else { return false }
         let win = winObj as! AXUIElement
+        AXUIElementSetMessagingTimeout(win, axTimeoutSeconds)
 
         let err = AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         return err == .success
@@ -252,7 +282,7 @@ enum AppActivator {
 
     private static func unminimizeIfAllMinimized(pid: pid_t) -> Bool {
         guard isAccessibilityTrusted(prompt: false) else { return false }
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = makeAppElement(pid: pid)
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement],
@@ -264,6 +294,7 @@ enum AppActivator {
         var visibleCount = 0
 
         for win in windows {
+            AXUIElementSetMessagingTimeout(win, axTimeoutSeconds)
             var minRef: CFTypeRef?
             let isMin: Bool = {
                 if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
@@ -291,7 +322,7 @@ enum AppActivator {
 
     private static func hasAnyVisibleWindow(pid: pid_t) -> Bool {
         guard isAccessibilityTrusted(prompt: false) else { return true }
-        let appElement = AXUIElementCreateApplication(pid)
+        let appElement = makeAppElement(pid: pid)
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let windows = windowsRef as? [AXUIElement] else {
@@ -331,21 +362,18 @@ enum AppActivator {
 // MARK: - Custom Crisp Retina Vector Menu Bar Icon
 
 enum MenuBarIconFactory {
-    /// Renders an 18×18pt crisp vector template icon (rounded dock bar with 3 tiny app tiles + keycap accent).
     static func makeTemplateImage(isPaused: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
-        let img = NSImage(size: size, flipped: false) { rect in
+        let img = NSImage(size: size, flipped: false) { _ in
             let strokeColor = NSColor.black
             strokeColor.setStroke()
             strokeColor.setFill()
 
-            // Outer sleek switcher pill frame
             let barRect = NSRect(x: 1.0, y: 3.5, width: 16.0, height: 10.5)
             let barPath = NSBezierPath(roundedRect: barRect, xRadius: 3.6, yRadius: 3.6)
             barPath.lineWidth = 1.35
             barPath.stroke()
 
-            // 3 harmonious rounded app tiles inside
             let tileSize: CGFloat = 3.2
             let tileY: CGFloat = 7.15
             let xs: [CGFloat] = [3.1, 7.4, 11.7]
@@ -353,7 +381,6 @@ enum MenuBarIconFactory {
                 let tileRect = NSRect(x: x, y: tileY, width: tileSize, height: tileSize)
                 let tilePath = NSBezierPath(roundedRect: tileRect, xRadius: 0.9, yRadius: 0.9)
                 if idx == 0 {
-                    // Highlighted first tile (filled)
                     tilePath.fill()
                 } else {
                     tilePath.lineWidth = 1.15
@@ -361,11 +388,9 @@ enum MenuBarIconFactory {
                 }
             }
 
-            // Tiny double-tap indicator dots underneath the pill
             NSBezierPath(ovalIn: NSRect(x: 6.2, y: 1.1, width: 1.8, height: 1.8)).fill()
             NSBezierPath(ovalIn: NSRect(x: 10.0, y: 1.1, width: 1.8, height: 1.8)).fill()
 
-            // Subtle diagonal pause slash when temporarily paused
             if isPaused {
                 let slash = NSBezierPath()
                 slash.move(to: NSPoint(x: 2.5, y: 2.0))

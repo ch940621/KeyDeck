@@ -134,24 +134,24 @@ struct PrefixCountdownBar: View {
 
 @MainActor
 final class OverlayState: ObservableObject {
-    @Published var entries: [ResolvedAppEntry] = []
-    @Published var hoveredIndex: Int? = nil
-    @Published var selectedIndex: Int? = nil
-    @Published var pendingPrefix: String = ""
-    @Published var pendingCountdownSeconds: Double = 0.0
-    @Published var pendingPrefixToken: UUID = UUID()
-    @Published var isVisibleContent: Bool = false
-    @Published var appearance: AppearanceSettings = .defaultValue
-    @Published var maxAvailableWidth: CGFloat = 1360
+    var entries: [ResolvedAppEntry] = []
+    var hoveredIndex: Int? = nil
+    var selectedIndex: Int? = nil
+    var pendingPrefix: String = ""
+    var pendingCountdownSeconds: Double = 0.0
+    var pendingPrefixToken: UUID = UUID()
+    var isVisibleContent: Bool = false
+    var appearance: AppearanceSettings = .defaultValue
+    var maxAvailableWidth: CGFloat = 1360
 
     // Multi-Window Secondary Expansion
-    @Published var expandedAppIndex: Int? = nil
-    @Published var expandedWindows: [AppWindowItem] = []
-    @Published var selectedWindowIndex: Int? = nil
+    var expandedAppIndex: Int? = nil
+    var expandedWindows: [AppWindowItem] = []
+    var selectedWindowIndex: Int? = nil
 
     // Opt-In Quick Actions & Ring Fling-to-Quit
-    @Published var quickActionsEnabled: Bool = false
-    @Published var isFlingQuitArmed: Bool = false
+    var quickActionsEnabled: Bool = false
+    var isFlingQuitArmed: Bool = false
 
     var activeIndex: Int? {
         hoveredIndex ?? selectedIndex
@@ -170,6 +170,100 @@ final class OverlayState: ObservableObject {
     var activeWindow: AppWindowItem? {
         guard let idx = selectedWindowIndex, expandedWindows.indices.contains(idx) else { return nil }
         return expandedWindows[idx]
+    }
+
+    /// Single batched state update for popup (1 SwiftUI invalidation instead of 12!).
+    func prepareForShow(
+        entries: [ResolvedAppEntry],
+        appearance: AppearanceSettings,
+        quickActionsEnabled: Bool,
+        maxAvailableWidth: CGFloat
+    ) {
+        objectWillChange.send()
+        self.entries = entries
+        self.appearance = appearance
+        self.quickActionsEnabled = quickActionsEnabled
+        self.maxAvailableWidth = maxAvailableWidth
+        self.hoveredIndex = nil
+        self.selectedIndex = nil
+        self.expandedAppIndex = nil
+        self.expandedWindows = []
+        self.selectedWindowIndex = nil
+        self.isFlingQuitArmed = false
+        self.pendingPrefix = ""
+        self.pendingCountdownSeconds = 0.0
+    }
+
+    func setVisibleContent(_ visible: Bool) {
+        guard isVisibleContent != visible else { return }
+        objectWillChange.send()
+        isVisibleContent = visible
+    }
+
+    func setHoveredIndex(_ idx: Int?) {
+        guard hoveredIndex != idx else { return }
+        objectWillChange.send()
+        hoveredIndex = idx
+        if idx != nil {
+            selectedIndex = nil
+        }
+    }
+
+    func setSelectedIndex(_ idx: Int?) {
+        guard selectedIndex != idx else { return }
+        objectWillChange.send()
+        selectedIndex = idx
+        if idx != nil {
+            hoveredIndex = nil
+        }
+    }
+
+    func setExpandedWindows(appIndex: Int?, windows: [AppWindowItem], selectedWindow: Int? = nil) {
+        if expandedAppIndex == appIndex && expandedWindows == windows && selectedWindowIndex == selectedWindow {
+            return
+        }
+        objectWillChange.send()
+        expandedAppIndex = appIndex
+        expandedWindows = windows
+        selectedWindowIndex = selectedWindow
+    }
+
+    func setSelectedWindowIndex(_ idx: Int?) {
+        guard selectedWindowIndex != idx else { return }
+        objectWillChange.send()
+        selectedWindowIndex = idx
+    }
+
+    func setFlingQuitArmed(_ armed: Bool) {
+        guard isFlingQuitArmed != armed else { return }
+        objectWillChange.send()
+        isFlingQuitArmed = armed
+    }
+
+    func setPendingPrefix(_ prefix: String, countdownSeconds: Double) {
+        objectWillChange.send()
+        pendingPrefix = prefix
+        pendingCountdownSeconds = countdownSeconds
+        pendingPrefixToken = UUID()
+    }
+
+    func setEntries(_ newEntries: [ResolvedAppEntry]) {
+        guard entries != newEntries else { return }
+        objectWillChange.send()
+        entries = newEntries
+    }
+
+    func clearTransientOnHide() {
+        objectWillChange.send()
+        hoveredIndex = nil
+        selectedIndex = nil
+        expandedAppIndex = nil
+        expandedWindows = []
+        selectedWindowIndex = nil
+        isFlingQuitArmed = false
+        pendingPrefix = ""
+        pendingCountdownSeconds = 0.0
+        isVisibleContent = false
     }
 }
 
@@ -220,24 +314,22 @@ struct AppTileView: View {
                     .transition(.opacity)
             }
 
-            // Luminous Ambient Aura for Frontmost Active App (Replaces ugly bottom dot!)
+            // Luminous Ambient Aura for Frontmost Active App (GPU-light layered glow, zero live offscreen blur pass!)
             if showGlow {
-                // Soft outer luminous halo hugging the icon silhouette
-                RoundedRectangle(cornerRadius: rimRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: rimRadius + 1.5 * scale, style: .continuous)
                     .stroke(
                         LinearGradient(
                             colors: [
-                                Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.88),
-                                Color(red: 0.30, green: 0.62, blue: 1.0).opacity(0.78),
-                                Color(red: 0.62, green: 0.56, blue: 1.0).opacity(0.72)
+                                Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.50),
+                                Color(red: 0.30, green: 0.62, blue: 1.0).opacity(0.42),
+                                Color(red: 0.62, green: 0.56, blue: 1.0).opacity(0.36)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
-                        lineWidth: 2.6 * scale
+                        lineWidth: 3.8 * scale
                     )
-                    .frame(width: rimSize + 1.5 * scale, height: rimSize + 1.5 * scale)
-                    .blur(radius: 3.4 * scale)
+                    .frame(width: rimSize + 2.5 * scale, height: rimSize + 2.5 * scale)
                     .position(x: iconSize / 2, y: iconSize / 2)
             }
 
@@ -403,10 +495,10 @@ struct AppBarView: View {
                                 onTap: { onSelectEntry(entry) },
                                 onHover: { hovering in
                                     if hovering {
-                                        state.hoveredIndex = idx
+                                        state.setHoveredIndex(idx)
                                         onHoverIndexChanged(idx)
                                     } else if state.hoveredIndex == idx {
-                                        state.hoveredIndex = nil
+                                        state.setHoveredIndex(nil)
                                         onHoverIndexChanged(nil)
                                     }
                                 }
@@ -473,9 +565,9 @@ struct AppBarView: View {
                             .buttonStyle(.plain)
                             .onHover { hovering in
                                 if hovering {
-                                    state.selectedWindowIndex = wIdx
+                                    state.setSelectedWindowIndex(wIdx)
                                 } else if state.selectedWindowIndex == wIdx {
-                                    state.selectedWindowIndex = nil
+                                    state.setSelectedWindowIndex(nil)
                                 }
                             }
                         }

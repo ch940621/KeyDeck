@@ -2,6 +2,7 @@ import SwiftUI
 
 struct UsageTabView: View {
     @ObservedObject var store: SettingsStore
+    @ObservedObject var usageStore = UsageStore.shared
     @State private var showResetConfirm = false
 
     private var last7Days: [(label: String, count: Int)] {
@@ -16,19 +17,19 @@ struct UsageTabView: View {
             let date = cal.date(byAdding: .day, value: -offset, to: today) ?? today
             let key = keyFmt.string(from: date)
             let label = offset == 0 ? "今天" : shortFmt.string(from: date)
-            return (label, store.usage.dailyCounts[key] ?? 0)
+            return (label, usageStore.usage.dailyCounts[key] ?? 0)
         }
     }
 
     private var topApps: [UsageStats.AppUsageEntry] {
-        store.usage.appCounts.values
+        usageStore.usage.appCounts.values
             .sorted { $0.count > $1.count }
             .prefix(8)
             .map { $0 }
     }
 
     private var topTriggers: [(String, Int)] {
-        store.usage.triggerCounts.sorted { $0.value > $1.value }
+        usageStore.usage.triggerCounts.sorted { $0.value > $1.value }
     }
 
     var body: some View {
@@ -38,13 +39,13 @@ struct UsageTabView: View {
                 HStack(spacing: 12) {
                     UsageMetricCard(
                         title: "累计瞬切次数",
-                        value: "\(store.usage.totalSwitches)",
+                        value: "\(usageStore.usage.totalSwitches)",
                         icon: "bolt.fill",
                         tint: .blue
                     )
                     UsageMetricCard(
                         title: "今日切换",
-                        value: "\(store.usage.todayCount)",
+                        value: "\(usageStore.usage.todayCount)",
                         icon: "sun.max.fill",
                         tint: .orange
                     )

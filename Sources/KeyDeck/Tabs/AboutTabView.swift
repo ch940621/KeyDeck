@@ -24,7 +24,7 @@ struct AboutTabView: View {
                     Text("瞬切 KeyDeck")
                         .font(.system(size: 21, weight: .bold, design: .rounded))
 
-                    Text("版本 1.1.3 · 原生 macOS 极速应用切换器")
+                    Text("版本 1.1.4 · 原生 macOS 极速应用切换器")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }

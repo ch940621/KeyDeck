@@ -90,19 +90,18 @@ struct RingAppTileView: View {
         ZStack(alignment: .topLeading) {
             if showGlow || (isSelected && isFlingQuitArmed) {
                 let colors: [Color] = (isSelected && isFlingQuitArmed)
-                    ? [Color.red.opacity(0.95), Color.orange.opacity(0.85)]
+                    ? [Color.red.opacity(0.60), Color.orange.opacity(0.45)]
                     : [
-                        Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.90),
-                        Color(red: 0.30, green: 0.62, blue: 1.0).opacity(0.80),
-                        Color(red: 0.62, green: 0.56, blue: 1.0).opacity(0.72)
+                        Color(red: 0.42, green: 0.84, blue: 1.0).opacity(0.48),
+                        Color(red: 0.30, green: 0.62, blue: 1.0).opacity(0.40),
+                        Color(red: 0.62, green: 0.56, blue: 1.0).opacity(0.34)
                     ]
-                RoundedRectangle(cornerRadius: rimRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: rimRadius + 1.5 * scale, style: .continuous)
                     .stroke(
                         LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 2.5 * scale
+                        lineWidth: 3.6 * scale
                     )
-                    .frame(width: rimSize + 1.5 * scale, height: rimSize + 1.5 * scale)
-                    .blur(radius: 3.4 * scale)
+                    .frame(width: rimSize + 2.5 * scale, height: rimSize + 2.5 * scale)
                     .position(x: iconSize / 2, y: iconSize / 2)
             }
 
