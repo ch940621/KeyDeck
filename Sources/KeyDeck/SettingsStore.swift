@@ -418,10 +418,33 @@ final class SettingsStore: ObservableObject {
         !enabledTriggers(for: .ring).isEmpty
     }
 
+    var isPaletteEnabled: Bool {
+        !enabledTriggers(for: .palette).isEmpty
+            || config.paletteHotkey.isEnabled
+            || config.paletteMouseTrigger != .none
+    }
+
+    var paletteTriggerSummary: String {
+        var parts: [String] = []
+        if config.paletteHotkey.isEnabled {
+            parts.append(config.paletteHotkey.displayString)
+        }
+        if config.paletteMouseTrigger != .none {
+            parts.append(config.paletteMouseTrigger.shortName)
+        }
+        parts.append(contentsOf: enabledTriggers(for: .palette).map(\.fullDisplayString))
+        return parts.isEmpty ? "未配置触发方式（未启用）" : parts.joined(separator: "  ·  ")
+    }
+
     var activeTriggerSummary: String {
-        let enabled = allEnabledTriggers
-        if enabled.isEmpty { return "未配置触发按键" }
-        return enabled.map { "\($0.presentation.displayName)：\($0.fullDisplayString)" }.joined(separator: "  ·  ")
+        var parts = allEnabledTriggers.map { "\($0.presentation.displayName)：\($0.fullDisplayString)" }
+        if config.paletteHotkey.isEnabled {
+            parts.append("窗口竖条：\(config.paletteHotkey.displayString)")
+        }
+        if config.paletteMouseTrigger != .none {
+            parts.append("窗口竖条：\(config.paletteMouseTrigger.shortName)")
+        }
+        return parts.isEmpty ? "未配置触发按键" : parts.joined(separator: "  ·  ")
     }
 
     var hasTriggerConflict: Bool {
@@ -925,6 +948,22 @@ final class SettingsStore: ObservableObject {
         config.appearance.ringSingleMaxCount = d.ringSingleMaxCount
         config.appearance.ringShowShortcutBadges = d.ringShowShortcutBadges
         config.appearance.ringSelectOnRelease = d.ringSelectOnRelease
+    }
+
+    func resetPaletteAppearanceDefaults() {
+        let d = AppearanceSettings.defaultValue
+        config.appearance.paletteWidth = d.paletteWidth
+        config.appearance.paletteMaxVisibleRows = d.paletteMaxVisibleRows
+        config.appearance.paletteShowIndividualWindows = d.paletteShowIndividualWindows
+        config.appearance.paletteShowNumberShortcuts = d.paletteShowNumberShortcuts
+    }
+
+    func resetPaletteTriggersDefaults() {
+        let d = AppConfig()
+        config.paletteHotkey = d.paletteHotkey
+        config.paletteMouseTrigger = d.paletteMouseTrigger
+        config.paletteTargetProfileID = d.paletteTargetProfileID
+        config.extraTriggers.removeAll { $0.presentation == .palette }
     }
 
     func resetGeneralIntegrationDefaults() {

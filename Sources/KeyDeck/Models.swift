@@ -1,10 +1,11 @@
 import Foundation
 
-// MARK: - Switcher Presentation Mode (Linear Bar vs Radial Ring)
+// MARK: - Switcher Presentation Mode (Linear Bar vs Radial Ring vs Vertical Window Palette)
 
 enum SwitcherPresentation: String, Codable, CaseIterable, Identifiable {
     case bar
     case ring
+    case palette
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum SwitcherPresentation: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .bar: return "切换条"
         case .ring: return "环形轮盘"
+        case .palette: return "窗口竖条"
         }
     }
 
@@ -19,6 +21,83 @@ enum SwitcherPresentation: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .bar: return "rectangle.split.3x1"
         case .ring: return "circle.hexagongrid"
+        case .palette: return "list.bullet.rectangle.portrait"
+        }
+    }
+}
+
+// MARK: - Standard Combo Hotkey & Non-Keyboard Mouse Trigger (For Vertical Palette)
+
+struct PaletteHotkeyPreset: Identifiable, Hashable {
+    let id: String
+    let label: String
+    let modifiers: [ModifierFamily]
+    let keyCode: UInt16
+
+    static let all: [PaletteHotkeyPreset] = [
+        PaletteHotkeyPreset(id: "opt_space", label: "⌥ + Space", modifiers: [.option], keyCode: KeyCodeMap.spaceKeyCode),
+        PaletteHotkeyPreset(id: "opt_tab", label: "⌥ + Tab", modifiers: [.option], keyCode: KeyCodeMap.tabKeyCode),
+        PaletteHotkeyPreset(id: "ctrl_space", label: "⌃ + Space", modifiers: [.control], keyCode: KeyCodeMap.spaceKeyCode),
+        PaletteHotkeyPreset(id: "ctrl_tab", label: "⌃ + Tab", modifiers: [.control], keyCode: KeyCodeMap.tabKeyCode),
+        PaletteHotkeyPreset(id: "opt_grave", label: "⌥ + `", modifiers: [.option], keyCode: 50),
+        PaletteHotkeyPreset(id: "cmd_shift_k", label: "⌘ + ⇧ + K", modifiers: [.command, .shift], keyCode: 40),
+        PaletteHotkeyPreset(id: "opt_cmd_space", label: "⌥ + ⌘ + Space", modifiers: [.option, .command], keyCode: KeyCodeMap.spaceKeyCode)
+    ]
+
+    static func match(modifiers: [ModifierFamily], keyCode: UInt16) -> PaletteHotkeyPreset? {
+        let sorted = modifiers.sortedFamilies
+        return all.first { $0.modifiers.sortedFamilies == sorted && $0.keyCode == keyCode }
+    }
+}
+
+struct PaletteHotkey: Codable, Equatable {
+    var isEnabled: Bool = true
+    var modifiers: [ModifierFamily] = [.option]
+    var keyCode: UInt16 = KeyCodeMap.spaceKeyCode
+
+    var displayString: String {
+        if let preset = PaletteHotkeyPreset.match(modifiers: modifiers, keyCode: keyCode) {
+            return preset.label
+        }
+        let modStr = modifiers.sortedFamilies.map(\.symbol).joined(separator: " + ")
+        let keyStr = KeyCodeMap.displayName(for: keyCode)
+        return modStr.isEmpty ? keyStr : "\(modStr) + \(keyStr)"
+    }
+}
+
+enum PaletteMouseTrigger: String, Codable, CaseIterable, Identifiable {
+    case none
+    case middleClick
+    case sideButtonBack
+    case sideButtonForward
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .none: return "关闭"
+        case .middleClick: return "鼠标中键（滚轮按下）"
+        case .sideButtonBack: return "鼠标侧键（后退 / 按钮 4）"
+        case .sideButtonForward: return "鼠标侧键（前进 / 按钮 5）"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .none: return ""
+        case .middleClick: return "鼠标中键"
+        case .sideButtonBack: return "鼠标侧键 4"
+        case .sideButtonForward: return "鼠标侧键 5"
+        }
+    }
+
+    /// CGEvent `.mouseEventButtonNumber` (2 = middle, 3 = back/side1, 4 = forward/side2)
+    var cgButtonNumber: Int64? {
+        switch self {
+        case .none: return nil
+        case .middleClick: return 2
+        case .sideButtonBack: return 3
+        case .sideButtonForward: return 4
         }
     }
 }
@@ -372,11 +451,18 @@ struct AppearanceSettings: Codable, Equatable {
     var ringShowShortcutBadges: Bool = true
     var ringSelectOnRelease: Bool = true
 
+    // 窗口竖条
+    var paletteWidth: Double = 560.0          // 440...740
+    var paletteMaxVisibleRows: Int = 8        // 5...14
+    var paletteShowIndividualWindows: Bool = true
+    var paletteShowNumberShortcuts: Bool = true
+
     enum CodingKeys: String, CodingKey {
         case badgeSize, badgeHorizontalOffset, badgeVerticalOffset, badgeBorderWidth, badgeOpacity
         case barPosition, barTheme, iconSize, iconSpacing, barOpacity
         case showFrontmostGlow, showHoverAppName, enableSpringAnimation
         case ringAnchor, ringScale, ringSingleMaxCount, ringShowShortcutBadges, ringSelectOnRelease
+        case paletteWidth, paletteMaxVisibleRows, paletteShowIndividualWindows, paletteShowNumberShortcuts
     }
 
     init() {}
@@ -401,6 +487,10 @@ struct AppearanceSettings: Codable, Equatable {
         ringSingleMaxCount = try c.decodeIfPresent(Int.self, forKey: .ringSingleMaxCount) ?? 12
         ringShowShortcutBadges = try c.decodeIfPresent(Bool.self, forKey: .ringShowShortcutBadges) ?? true
         ringSelectOnRelease = try c.decodeIfPresent(Bool.self, forKey: .ringSelectOnRelease) ?? true
+        paletteWidth = try c.decodeIfPresent(Double.self, forKey: .paletteWidth) ?? 560.0
+        paletteMaxVisibleRows = try c.decodeIfPresent(Int.self, forKey: .paletteMaxVisibleRows) ?? 8
+        paletteShowIndividualWindows = try c.decodeIfPresent(Bool.self, forKey: .paletteShowIndividualWindows) ?? true
+        paletteShowNumberShortcuts = try c.decodeIfPresent(Bool.self, forKey: .paletteShowNumberShortcuts) ?? true
     }
 
     static let defaultValue = AppearanceSettings()
@@ -656,6 +746,11 @@ struct AppConfig: Codable, Equatable {
     var multiDigitTimeoutMs: Double = 1000.0
     var doubleTapPrimaryTogglesPause: Bool = false
 
+    // Vertical Window Palette dedicated triggers (works independently without modifier-hold/double-tap!)
+    var paletteHotkey: PaletteHotkey = PaletteHotkey()
+    var paletteMouseTrigger: PaletteMouseTrigger = .none
+    var paletteTargetProfileID: UUID? = nil
+
     // Activation & Multi-Window & Optional Quick Actions
     var frontmostAction: FrontmostAppAction = .hideApp
     var switchHoveredOnRelease: Bool = false
@@ -685,6 +780,7 @@ struct AppConfig: Codable, Equatable {
         case displayScreen, showDelaySeconds, autoHideSeconds
         case primaryTrigger, extraTriggers
         case doubleTapIntervalMs, maxTapDurationMs, numericDisambiguationMode, multiDigitTimeoutMs, doubleTapPrimaryTogglesPause
+        case paletteHotkey, paletteMouseTrigger, paletteTargetProfileID
         case frontmostAction, switchHoveredOnRelease, allowArrowKeyNavigation
         case enableMultiWindowExpand, multiWindowHoverDelayMs, enableQuickActions, enableRingFlingToQuit
         case appearance, silentModeApps, profiles, activeProfileID
@@ -710,6 +806,9 @@ struct AppConfig: Codable, Equatable {
         numericDisambiguationMode = try c.decodeIfPresent(NumericDisambiguationMode.self, forKey: .numericDisambiguationMode) ?? d.numericDisambiguationMode
         multiDigitTimeoutMs = try c.decodeIfPresent(Double.self, forKey: .multiDigitTimeoutMs) ?? d.multiDigitTimeoutMs
         doubleTapPrimaryTogglesPause = try c.decodeIfPresent(Bool.self, forKey: .doubleTapPrimaryTogglesPause) ?? d.doubleTapPrimaryTogglesPause
+        paletteHotkey = try c.decodeIfPresent(PaletteHotkey.self, forKey: .paletteHotkey) ?? d.paletteHotkey
+        paletteMouseTrigger = try c.decodeIfPresent(PaletteMouseTrigger.self, forKey: .paletteMouseTrigger) ?? d.paletteMouseTrigger
+        paletteTargetProfileID = try c.decodeIfPresent(UUID.self, forKey: .paletteTargetProfileID) ?? d.paletteTargetProfileID
         frontmostAction = try c.decodeIfPresent(FrontmostAppAction.self, forKey: .frontmostAction) ?? d.frontmostAction
         switchHoveredOnRelease = try c.decodeIfPresent(Bool.self, forKey: .switchHoveredOnRelease) ?? d.switchHoveredOnRelease
         allowArrowKeyNavigation = try c.decodeIfPresent(Bool.self, forKey: .allowArrowKeyNavigation) ?? d.allowArrowKeyNavigation
@@ -745,4 +844,16 @@ struct AppWindowItem: Identifiable, Equatable {
     let isMinimized: Bool
     let isMain: Bool
     let shortcutKey: String
+}
+
+/// Unified row displayed inside the Vertical Window Palette (either a specific window or an app fallback).
+struct PaletteRowItem: Identifiable, Equatable {
+    let id: String
+    let entry: ResolvedAppEntry
+    let window: AppWindowItem?
+    let title: String
+    let subtitle: String
+    let isFrontmost: Bool
+    let isMinimized: Bool
+    let searchBlob: String
 }

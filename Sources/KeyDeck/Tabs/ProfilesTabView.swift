@@ -363,6 +363,9 @@ private struct ProfileGeneralDetailView: View {
                             Button("绑定至「环形轮盘」触发键（双击 ⌃）") {
                                 store.bindNewTrigger(to: profile.id, presentation: .ring, mode: .doubleTapToggle, modifiers: [.control])
                             }
+                            Button("绑定至「窗口竖条」触发键（双击 ⌥）") {
+                                store.bindNewTrigger(to: profile.id, presentation: .palette, mode: .doubleTapToggle, modifiers: [.option])
+                            }
                         }
                         .menuStyle(.borderedButton)
                         .controlSize(.small)

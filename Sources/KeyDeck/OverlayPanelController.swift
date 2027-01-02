@@ -203,6 +203,8 @@ final class OverlayPanelController {
             showBar(entries: entries, visibleFrame: visibleFrame)
         case .ring:
             showRing(entries: entries, visibleFrame: visibleFrame)
+        case .palette:
+            PalettePanelController.shared.show(profile: profile, triggerLabel: trigger.fullDisplayString)
         }
     }
 

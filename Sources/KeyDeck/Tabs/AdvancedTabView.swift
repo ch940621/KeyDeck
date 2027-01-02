@@ -115,6 +115,13 @@ struct AdvancedTabView: View {
                     }
                 )
 
+                // 2.5 Vertical Window Palette Triggers (Independent Combo Hotkey + Mouse Button + Optional Modifier Triggers!)
+                PaletteTriggerCard(
+                    store: store,
+                    extraIDs: triggerIDs(for: .palette),
+                    extraTriggers: $store.config.extraTriggers
+                )
+
                 // Conflict Warning + Live Trigger Feedback
                 VStack(alignment: .leading, spacing: 8) {
                     if store.hasTriggerConflict {
@@ -496,5 +503,186 @@ private struct TriggerRowEditor: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+}
+
+// MARK: - Dedicated Trigger Card for Vertical Window Palette (Combo Hotkey + Mouse Button + Modifier Triggers)
+
+private struct PaletteTriggerCard: View {
+    @ObservedObject var store: SettingsStore
+    let extraIDs: [UUID]
+    @Binding var extraTriggers: [TriggerBinding]
+
+    private var hotkeyPresetBinding: Binding<String> {
+        Binding(
+            get: {
+                PaletteHotkeyPreset.match(
+                    modifiers: store.config.paletteHotkey.modifiers,
+                    keyCode: store.config.paletteHotkey.keyCode
+                )?.id ?? "opt_space"
+            },
+            set: { presetID in
+                if let preset = PaletteHotkeyPreset.all.first(where: { $0.id == presetID }) {
+                    store.config.paletteHotkey.modifiers = preset.modifiers
+                    store.config.paletteHotkey.keyCode = preset.keyCode
+                }
+            }
+        )
+    }
+
+    private func safeTriggerBinding(id: UUID) -> Binding<TriggerBinding> {
+        Binding(
+            get: {
+                extraTriggers.first(where: { $0.id == id })
+                    ?? TriggerBinding(id: id, mode: .doubleTapToggle, modifiers: [.option], presentation: .palette)
+            },
+            set: { updated in
+                if let idx = extraTriggers.firstIndex(where: { $0.id == id }) {
+                    extraTriggers[idx] = updated
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: SwitcherPresentation.palette.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(store.isPaletteEnabled ? Color.accentColor : .secondary)
+                Text("窗口竖条触发方式（键盘优先 · 鼠标友好）")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(store.isPaletteEnabled ? "已启用" : "未启用")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(store.isPaletteEnabled ? Color.green : .secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule().fill(store.isPaletteEnabled ? Color.green.opacity(0.12) : Color.primary.opacity(0.06))
+                    )
+                Button {
+                    store.resetPaletteTriggersDefaults()
+                } label: {
+                    Label("恢复默认", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("恢复窗口竖条默认触发设置")
+            }
+            .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                // 1. Standard Combo Hotkey (Independent of modifier-hold / double-tap!)
+                HStack(spacing: 10) {
+                    Toggle("", isOn: $store.config.paletteHotkey.isEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("独立组合快捷键")
+                            .font(.system(size: 13))
+                        Text("弹出后默认聚焦搜索框，直接打字定位或按 ↑↓ / Tab 切换")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Picker("", selection: hotkeyPresetBinding) {
+                        ForEach(PaletteHotkeyPreset.all) { preset in
+                            Text(preset.label).tag(preset.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 148)
+                    .disabled(!store.config.paletteHotkey.isEnabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                KDCardDivider()
+
+                // 2. Non-Keyboard Mouse Button Trigger
+                KDControlRow(
+                    title: "鼠标按键触发（免键盘）",
+                    subtitle: "不按快捷键也可单手呼出窗口竖条，点击或滚动即切"
+                ) {
+                    Picker("", selection: $store.config.paletteMouseTrigger) {
+                        ForEach(PaletteMouseTrigger.allCases) { opt in
+                            Text(opt.displayName).tag(opt)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 190)
+                }
+
+                KDCardDivider()
+
+                // 3. Target Profile for Palette Hotkey / Mouse
+                KDControlRow(title: "数据来源配置") {
+                    Picker("", selection: $store.config.paletteTargetProfileID) {
+                        Text("跟随默认配置").tag(UUID?.none)
+                        ForEach(store.config.profiles) { p in
+                            Text(p.name).tag(UUID?.some(p.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 170)
+                }
+
+                // 4. Optional Additional Modifier Triggers (e.g. Double-Tap ⌥)
+                ForEach(extraIDs, id: \.self) { triggerID in
+                    KDCardDivider()
+                    TriggerRowEditor(
+                        binding: safeTriggerBinding(id: triggerID),
+                        profiles: store.config.profiles,
+                        canDelete: true,
+                        onDelete: {
+                            extraTriggers.removeAll { $0.id == triggerID }
+                        }
+                    )
+                }
+
+                KDCardDivider()
+
+                HStack {
+                    Button {
+                        extraTriggers.append(
+                            TriggerBinding(
+                                mode: .doubleTapToggle,
+                                modifiers: [.option],
+                                side: .any,
+                                presentation: .palette,
+                                targetProfileID: nil,
+                                isEnabled: true,
+                                isPrimary: false
+                            )
+                        )
+                    } label: {
+                        Label("添加修饰键触发（按住 / 双击）", systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+            }
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+
+            Text("窗口竖条同时支持独立组合快捷键、鼠标中键/侧键与修饰键双击三种触发通道；弹出即自动聚焦搜索框，回车或单击即可直达任意窗口。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

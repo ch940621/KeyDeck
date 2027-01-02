@@ -160,6 +160,17 @@ enum KeyCodeMap {
         return nil
     }
 
+    static func displayName(for keyCode: UInt16) -> String {
+        switch keyCode {
+        case spaceKeyCode: return "Space"
+        case tabKeyCode: return "Tab"
+        case returnKeyCode, numpadEnterKeyCode: return "Return"
+        case escapeKeyCode: return "Esc"
+        default:
+            return codeToChar[keyCode] ?? "Key(\(keyCode))"
+        }
+    }
+
     static func sanitizeSequence(_ input: String) -> String {
         var seen = Set<Character>()
         var result = ""

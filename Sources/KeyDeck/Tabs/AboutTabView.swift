@@ -24,7 +24,7 @@ struct AboutTabView: View {
                     Text("瞬切 KeyDeck")
                         .font(.system(size: 21, weight: .bold, design: .rounded))
 
-                    Text("版本 1.1.5 · 原生 macOS 极速应用切换器")
+                    Text("版本 1.2.0 · 原生 macOS 极速应用与窗口切换器")
                         .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                 }
@@ -34,15 +34,15 @@ struct AboutTabView: View {
                     FeatureBulletRow(
                         icon: "hand.tap.fill",
                         tint: .blue,
-                        title: "多维修饰键触发引擎",
-                        detail: "支持按住、双击切换与双击并按住（⌘ / ⌥ / ⌃ / ⇧ 及左右键独立区分），精准过滤常规组合键。"
+                        title: "多维修饰键与独立触发引擎",
+                        detail: "支持按住、双击切换、双击并按住（左右键独立区分）、独立组合快捷键及鼠标中键/侧键触发，双通道自愈防失灵。"
                     )
                     KDCardDivider()
                     FeatureBulletRow(
-                        icon: "circle.hexagongrid.fill",
+                        icon: "square.stack.3d.up.fill",
                         tint: .cyan,
-                        title: "切换条与环形轮盘双形态",
-                        detail: "各自通过独立触发按键管理启停；轮盘自动适配单环与内 8 + 外环双层排布，支持同应用多窗口二级展开。"
+                        title: "长条 · 圆盘 · 竖条三形态融合",
+                        detail: "通透毛玻璃切换条、自适应单/双环轮盘与键盘优先窗口竖条（呼出即搜、↑↓/Tab 切换、⌘1–9 直达、鼠标友好）各自独立启停。"
                     )
                     KDCardDivider()
                     FeatureBulletRow(

@@ -8,6 +8,7 @@ struct AppearanceTabView: View {
         case indicator = "指示器"
         case bar = "切换条"
         case ring = "环形轮盘"
+        case palette = "窗口竖条"
         var id: String { rawValue }
     }
 
@@ -100,11 +101,16 @@ struct AppearanceTabView: View {
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                             )
-                            .frame(height: selectedSubTab == .ring ? 248 : 126)
+                            .frame(height: selectedSubTab == .ring ? 248 : (selectedSubTab == .palette ? 228 : 126))
 
                         if selectedSubTab == .ring {
                             LiveRingPreview(
                                 entries: makePreviewEntries(count: ringPreviewCount),
+                                appearance: store.config.appearance
+                            )
+                        } else if selectedSubTab == .palette {
+                            LivePalettePreview(
+                                entries: makePreviewEntries(count: 4),
                                 appearance: store.config.appearance
                             )
                         } else {
@@ -145,10 +151,19 @@ struct AppearanceTabView: View {
                         Spacer()
 
                         Button {
-                            onPreviewOverlay(selectedSubTab == .ring ? .ring : .bar)
+                            let target: SwitcherPresentation = {
+                                switch selectedSubTab {
+                                case .ring: return .ring
+                                case .palette: return .palette
+                                default: return .bar
+                                }
+                            }()
+                            onPreviewOverlay(target)
                         } label: {
                             Label(
-                                selectedSubTab == .ring ? "在屏幕上预览轮盘" : "在屏幕上预览切换条",
+                                selectedSubTab == .ring
+                                    ? "在屏幕上预览轮盘"
+                                    : (selectedSubTab == .palette ? "在屏幕上预览竖条" : "在屏幕上预览切换条"),
                                 systemImage: "eye"
                             )
                         }
@@ -167,7 +182,7 @@ struct AppearanceTabView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                    .frame(width: 280)
+                    .frame(width: 340)
                     Spacer()
                 }
 
@@ -336,6 +351,43 @@ struct AppearanceTabView: View {
                             isOn: $store.config.appearance.ringShowShortcutBadges
                         )
                     }
+
+                case .palette:
+                    KDSettingsCard(
+                        "窗口竖条布局与显示",
+                        footer: "窗口竖条采用键盘优先、鼠标友好的交互：弹出即自动聚焦搜索框，支持模糊匹配窗口标题与应用名，↑↓/Tab 快速切换，⌘1–9 直达，单击任意行同样立即切换。",
+                        onReset: {
+                            store.resetPaletteAppearanceDefaults()
+                        }
+                    ) {
+                        KDSliderRow(
+                            title: "竖条宽度",
+                            valueText: "\(Int(store.config.appearance.paletteWidth)) pt",
+                            value: $store.config.appearance.paletteWidth,
+                            range: 440...740,
+                            step: 20
+                        )
+                        KDCardDivider()
+                        KDControlRow(
+                            title: "最多同时显示行数",
+                            subtitle: "超出后自动支持平滑滚动与键盘跟随定位"
+                        ) {
+                            Stepper("\(store.config.appearance.paletteMaxVisibleRows) 行", value: $store.config.appearance.paletteMaxVisibleRows, in: 5...14)
+                                .frame(width: 110, alignment: .trailing)
+                        }
+                        KDCardDivider()
+                        KDToggleRow(
+                            title: "展开显示每个应用的独立窗口",
+                            subtitle: "将浏览器、编辑器、访达等的多个窗口与已最小化窗口拆分为独立可搜索行",
+                            isOn: $store.config.appearance.paletteShowIndividualWindows
+                        )
+                        KDCardDivider()
+                        KDToggleRow(
+                            title: "显示 ⌘1–⌘9 快捷直达提示",
+                            subtitle: "在竖条前 9 行右侧标注快捷键，搜索期间也可一键直达",
+                            isOn: $store.config.appearance.paletteShowNumberShortcuts
+                        )
+                    }
                 }
 
                 HStack(spacing: 10) {
@@ -345,6 +397,7 @@ struct AppearanceTabView: View {
                         case .indicator: store.resetIndicatorAppearanceDefaults()
                         case .bar: store.resetBarAppearanceDefaults()
                         case .ring: store.resetRingAppearanceDefaults()
+                        case .palette: store.resetPaletteAppearanceDefaults()
                         }
                     }
                     .buttonStyle(.bordered)
@@ -507,6 +560,94 @@ private struct LiveRingPreview: View {
         .scaleEffect(fitScale)
         .frame(width: 236, height: 236)
         .shadow(color: Color.black.opacity(0.26), radius: 14, x: 0, y: 7)
+    }
+}
+
+// MARK: - Inline Scaled Vertical Window Palette Preview
+
+private struct LivePalettePreview: View {
+    let entries: [ResolvedAppEntry]
+    let appearance: AppearanceSettings
+
+    var body: some View {
+        let isLight = appearance.barTheme == .frostedLight
+        let primary = isLight ? Color.black.opacity(0.88) : Color.white.opacity(0.95)
+        let secondary = isLight ? Color.black.opacity(0.50) : Color.white.opacity(0.60)
+        let sampleTitles = ["KeyDeck — GitHub", "产品交互文档.md", "zsh — ~/Projects", "桌面"]
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundColor(secondary)
+                Text("输入关键词定位窗口，↑↓ 切换…")
+                    .font(.system(size: 12))
+                    .foregroundColor(secondary)
+                Spacer()
+                Text("\(entries.count)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundColor(secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Divider().opacity(0.35)
+
+            VStack(spacing: 2) {
+                ForEach(Array(entries.prefix(4).enumerated()), id: \.element.id) { idx, entry in
+                    let isSel = (idx == 1)
+                    HStack(spacing: 9) {
+                        Image(nsImage: IconCache.shared.icon(for: entry.path))
+                            .resizable()
+                            .frame(width: 22, height: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(appearance.paletteShowIndividualWindows ? sampleTitles[idx % sampleTitles.count] : entry.name)
+                                .font(.system(size: 11.5, weight: isSel ? .semibold : .medium))
+                                .foregroundColor(isSel ? .white : primary)
+                                .lineLimit(1)
+                            Text(entry.name)
+                                .font(.system(size: 9.5))
+                                .foregroundColor(isSel ? .white.opacity(0.80) : secondary)
+                        }
+                        Spacer()
+                        if appearance.paletteShowNumberShortcuts {
+                            Text("⌘\(idx + 1)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .foregroundColor(isSel ? .white : secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(isSel ? 0.22 : 0.12)))
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSel ? Color.accentColor.opacity(0.85) : Color.clear)
+                    )
+                }
+            }
+            .padding(6)
+        }
+        .frame(width: min(360, CGFloat(appearance.paletteWidth) * 0.62))
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(previewMaterial(for: appearance.barTheme))
+                    .opacity(appearance.barOpacity)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(previewSheen(for: appearance.barTheme))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.58), Color.white.opacity(0.16)], startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.85
+                    )
+            }
+        )
+        .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 7)
     }
 }
 

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
     private let store = SettingsStore.shared
     private let nav = SettingsNavigationState.shared
     private let overlay = OverlayPanelController.shared
+    private let palette = PalettePanelController.shared
     private let engine = TriggerEngine.shared
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -50,9 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
             _ = engine.start()
         }
 
-        // Pre-warm both HUD panels offscreen so the very first shortcut trigger has 0ms cold-start hitch
+        // Pre-warm all HUD panels offscreen so the very first trigger has 0ms cold-start hitch
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.overlay.prewarmPanels()
+            self?.palette.prewarmPanel()
         }
 
         // Open Settings window on launch so user can verify permissions, triggers, and preview immediately
@@ -170,6 +172,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
             menu.addItem(showRingItem)
         }
 
+        let showPaletteItem = NSMenuItem(title: "呼出窗口竖条", action: #selector(menuPreviewPalette), keyEquivalent: "")
+        showPaletteItem.target = self
+        menu.addItem(showPaletteItem)
+
         // Active Profile Submenu
         let profileMenu = NSMenu()
         for profile in store.config.profiles {
@@ -233,6 +239,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
 
     @objc private func menuPreviewRing() {
         previewOverlay(.ring)
+    }
+
+    @objc private func menuPreviewPalette() {
+        previewOverlay(.palette)
     }
 
     @objc private func menuSelectProfile(_ sender: NSMenuItem) {
@@ -320,6 +330,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
     }
 
     func previewOverlay(_ presentation: SwitcherPresentation = .bar) {
+        if presentation == .palette {
+            overlay.hide(switchHoveredIfEnabled: false)
+            let profile = store.profile(for: store.config.paletteTargetProfileID)
+            palette.toggle(profile: profile, triggerLabel: "手动呼出")
+            return
+        }
+        if palette.isVisible {
+            palette.hide(restorePreviousApp: false)
+        }
         if overlay.isVisible && overlay.currentPresentation == presentation {
             engine.resetSessionState()
             overlay.hide(switchHoveredIfEnabled: false)
@@ -389,6 +408,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, TriggerEngineDelegate,
 
     func triggerEngineDidRequestQuickAction(_ action: QuickAppAction) -> Bool {
         overlay.performQuickActionOnSelection(action)
+    }
+
+    func triggerEngineDidRequestTogglePalette(profile: AppProfile, triggerLabel: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.palette.toggle(profile: profile, triggerLabel: triggerLabel)
+        }
+    }
+
+    func triggerEngineIsPaletteVisible() -> Bool {
+        palette.isVisible
     }
 
     func triggerEngineDidTogglePause(isPaused: Bool) {

@@ -142,14 +142,100 @@ enum AppActivator {
         }
     }
 
-    private static func makeAppElement(pid: pid_t) -> AXUIElement {
+    /// Rapidly enumerates all windows across a list of resolved apps on `axQueue` for the Vertical Window Palette.
+    /// Uses a strict 100ms per-app timeout so a sluggish Electron/browser process can never stall the list!
+    static func enumerateAllPaletteRowsAsync(
+        entries: [ResolvedAppEntry],
+        includeIndividualWindows: Bool,
+        completion: @escaping @MainActor ([PaletteRowItem]) -> Void
+    ) {
+        if !includeIndividualWindows || !isAccessibilityTrusted(prompt: false) {
+            let rows = entries.map { makeAppOnlyPaletteRow($0) }
+            Task { @MainActor in completion(rows) }
+            return
+        }
+
+        // Snapshot pids on main thread first (NSWorkspace.runningApplications is main-thread-safe)
+        let runningApps = NSWorkspace.shared.runningApplications
+        var entryPIDs: [(ResolvedAppEntry, pid_t?)] = []
+        entryPIDs.reserveCapacity(entries.count)
+        for entry in entries {
+            let match: NSRunningApplication? = {
+                if let bid = entry.bundleIdentifier,
+                   let m = runningApps.first(where: { $0.bundleIdentifier == bid }) {
+                    return m
+                }
+                return runningApps.first(where: { $0.bundleURL?.path == entry.path })
+            }()
+            entryPIDs.append((entry, match?.processIdentifier))
+        }
+
+        axQueue.async {
+            var rows: [PaletteRowItem] = []
+            rows.reserveCapacity(entryPIDs.count * 2)
+
+            for (entry, pidOpt) in entryPIDs {
+                guard let pid = pidOpt else {
+                    rows.append(makeAppOnlyPaletteRow(entry))
+                    continue
+                }
+                let windows = enumerateWindowsSync(pid: pid, appName: entry.name, limit: 8, timeout: 0.10)
+                if windows.isEmpty {
+                    rows.append(makeAppOnlyPaletteRow(entry))
+                } else {
+                    for (wIdx, win) in windows.enumerated() {
+                        let isFrontWin = entry.isFrontmost && (win.isMain || wIdx == 0) && !win.isMinimized
+                        let subtitle: String
+                        if win.isMinimized {
+                            subtitle = "\(entry.name) · 已最小化"
+                        } else if windows.count > 1 {
+                            subtitle = "\(entry.name) · 窗口 \(wIdx + 1)/\(windows.count)"
+                        } else {
+                            subtitle = entry.name
+                        }
+                        let blob = "\(win.title) \(entry.name) \(entry.bundleIdentifier ?? "")".lowercased()
+                        rows.append(PaletteRowItem(
+                            id: "win_\(entry.id)_\(win.id)",
+                            entry: entry,
+                            window: win,
+                            title: win.title,
+                            subtitle: subtitle,
+                            isFrontmost: isFrontWin,
+                            isMinimized: win.isMinimized,
+                            searchBlob: blob
+                        ))
+                    }
+                }
+            }
+
+            Task { @MainActor in
+                completion(rows)
+            }
+        }
+    }
+
+    static func makeAppOnlyPaletteRow(_ entry: ResolvedAppEntry) -> PaletteRowItem {
+        let subtitle = entry.isRunning ? (entry.isFrontmost ? "当前前台应用" : "运行中") : "未启动"
+        return PaletteRowItem(
+            id: "app_\(entry.id)",
+            entry: entry,
+            window: nil,
+            title: entry.name,
+            subtitle: subtitle,
+            isFrontmost: entry.isFrontmost,
+            isMinimized: false,
+            searchBlob: "\(entry.name) \(entry.bundleIdentifier ?? "")".lowercased()
+        )
+    }
+
+    private static func makeAppElement(pid: pid_t, timeout: Float = axTimeoutSeconds) -> AXUIElement {
         let el = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(el, axTimeoutSeconds)
+        AXUIElementSetMessagingTimeout(el, timeout)
         return el
     }
 
-    private static func enumerateWindowsSync(pid: pid_t, appName: String, limit: Int) -> [AppWindowItem] {
-        let appElement = makeAppElement(pid: pid)
+    private static func enumerateWindowsSync(pid: pid_t, appName: String, limit: Int, timeout: Float = axTimeoutSeconds) -> [AppWindowItem] {
+        let appElement = makeAppElement(pid: pid, timeout: timeout)
         var windowsRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef) == .success,
               let axWindows = windowsRef as? [AXUIElement],

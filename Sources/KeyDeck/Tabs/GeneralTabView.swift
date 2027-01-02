@@ -211,6 +211,17 @@ struct GeneralTabView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
+                    KDCardDivider()
+                    KDControlRow(
+                        title: "窗口竖条",
+                        subtitle: store.paletteTriggerSummary
+                    ) {
+                        Button("预览竖条") {
+                            onPreviewOverlay(.palette)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
 
                 // Maintenance

@@ -20,6 +20,8 @@ protocol TriggerEngineDelegate: AnyObject {
     func triggerEngineDidRequestMoveSelection(delta: Int)
     func triggerEngineDidRequestActivateSelection(triggerLabel: String) -> Bool
     func triggerEngineDidRequestQuickAction(_ action: QuickAppAction) -> Bool
+    func triggerEngineDidRequestTogglePalette(profile: AppProfile, triggerLabel: String)
+    func triggerEngineIsPaletteVisible() -> Bool
     func triggerEngineDidTogglePause(isPaused: Bool)
     func triggerEngineIsOverlayVisible() -> Bool
     func triggerEngineOverlayFrame() -> NSRect?
@@ -502,9 +504,13 @@ final class TriggerEngine {
             let shouldSwallow = handleKeyDown(event)
             return shouldSwallow ? nil : Unmanaged.passUnretained(event)
 
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+        case .leftMouseDown, .rightMouseDown:
             handleMouseDown(event)
             return Unmanaged.passUnretained(event)
+
+        case .otherMouseDown:
+            let swallowed = handleOtherMouseDown(event)
+            return swallowed ? nil : Unmanaged.passUnretained(event)
 
         default:
             return Unmanaged.passUnretained(event)
@@ -894,6 +900,15 @@ final class TriggerEngine {
         }
 
         let profile = store.profile(for: binding.targetProfileID)
+
+        // Vertical Window Palette owns its own key-focused search session!
+        if binding.presentation == .palette {
+            endActiveSession(switchHovered: false)
+            delegate?.triggerEngineDidEmitTestStatus("已触发 \(binding.fullDisplayString) → 窗口竖条（\(profile.name)）", isSuccess: true)
+            delegate?.triggerEngineDidRequestTogglePalette(profile: profile, triggerLabel: binding.fullDisplayString)
+            return
+        }
+
         activeSession = ActiveSession(
             binding: binding,
             profile: profile,
@@ -940,6 +955,20 @@ final class TriggerEngine {
         clearPendingDigits(notifyDelegate: true)
         let store = SettingsStore.shared
         let profile = store.profile(for: binding.targetProfileID)
+
+        if binding.presentation == .palette {
+            let delay = max(0.15, max(0.0, config.showDelaySeconds))
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                MainActor.assumeIsolated {
+                    guard self.matchesExactly(binding) else { return }
+                    self.delegate?.triggerEngineDidRequestTogglePalette(profile: profile, triggerLabel: binding.fullDisplayString)
+                }
+            }
+            holdShowWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return
+        }
 
         let neverShowHUD = (config.showDelaySeconds > 2.0) || silentHUD
         let baseDelay = neverShowHUD ? 0.0 : max(0.0, config.showDelaySeconds)
@@ -1004,14 +1033,42 @@ final class TriggerEngine {
             let store = SettingsStore.shared
             guard !store.isTemporarilyPaused else { return false }
 
+            let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+
+            // 1. Dedicated Vertical Window Palette Hotkey (e.g. ⌥+Space / ⌥+Tab — works independently of modifier-hold/double-tap!)
+            let pHotkey = store.config.paletteHotkey
+            if pHotkey.isEnabled && keyCode == pHotkey.keyCode {
+                var eventMods = Set<ModifierFamily>()
+                if event.flags.contains(.maskCommand) { eventMods.insert(.command) }
+                if event.flags.contains(.maskAlternate) { eventMods.insert(.option) }
+                if event.flags.contains(.maskControl) { eventMods.insert(.control) }
+                if event.flags.contains(.maskShift) { eventMods.insert(.shift) }
+
+                if eventMods == Set(pHotkey.modifiers) {
+                    let silentRule = store.silentModeRuleForFrontmost()
+                    if silentRule?.disableShortcuts == true {
+                        return false
+                    }
+                    let profile = store.profile(for: store.config.paletteTargetProfileID)
+                    holdWasInvalidatedByKey = true
+                    endActiveSession(switchHovered: false)
+                    delegate?.triggerEngineDidEmitTestStatus("已触发 \(pHotkey.displayString) → 窗口竖条", isSuccess: true)
+                    delegate?.triggerEngineDidRequestTogglePalette(profile: profile, triggerLabel: pHotkey.displayString)
+                    return true
+                }
+            }
+
+            // While Vertical Window Palette is visible & key-focused, let NSTextField / IME handle ALL typing natively!
+            if delegate?.triggerEngineIsPaletteVisible() == true {
+                return false
+            }
+
             guard var session = activeSession else {
                 if !pressedKeyCodes.isEmpty {
                     holdWasInvalidatedByKey = true
                 }
                 return false
             }
-
-            let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
 
             // In hold mode before HUD appears, allow normal system shortcuts when a single common modifier is held
             if session.isHoldMode && !session.overlayShown && !session.silentHUD {
@@ -1281,7 +1338,34 @@ final class TriggerEngine {
         }
     }
 
-    // MARK: - Mouse Down Handling
+    // MARK: - Mouse Down Handling (Including Non-Keyboard Mouse Trigger for Vertical Window Palette!)
+
+    private func handleOtherMouseDown(_ event: CGEvent) -> Bool {
+        let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
+
+        let handled = MainActor.assumeIsolated { () -> Bool in
+            let store = SettingsStore.shared
+            guard !store.isTemporarilyPaused else { return false }
+            let mouseTrigger = store.config.paletteMouseTrigger
+            guard let targetBtn = mouseTrigger.cgButtonNumber, buttonNumber == targetBtn else {
+                return false
+            }
+            if store.silentModeRuleForFrontmost()?.disableShortcuts == true {
+                return false
+            }
+            let profile = store.profile(for: store.config.paletteTargetProfileID)
+            delegate?.triggerEngineDidEmitTestStatus("已触发 \(mouseTrigger.shortName) → 窗口竖条", isSuccess: true)
+            delegate?.triggerEngineDidRequestTogglePalette(profile: profile, triggerLabel: mouseTrigger.shortName)
+            return true
+        }
+
+        if handled {
+            invalidateAllTapStates()
+            return true
+        }
+        handleMouseDown(event)
+        return false
+    }
 
     private func handleMouseDown(_ event: CGEvent) {
         invalidateAllTapStates()
