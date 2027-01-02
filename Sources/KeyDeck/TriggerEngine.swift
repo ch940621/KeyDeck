@@ -37,14 +37,17 @@ final class TriggerEngine {
     private var runLoopSource: CFRunLoopSource?
     private var pressedKeyCodes = Set<UInt16>()
 
-    // System lifecycle, App Nap guard, and tap health watchdog
+    // System lifecycle, App Nap guard, dual-channel passive fallback, and tap health watchdog
     private var appNapActivity: NSObjectProtocol?
     private var healthTimer: Timer?
+    private var passiveFlagsMonitor: Any?
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var recoveryWorkItems: [DispatchWorkItem] = []
-    private var isScreenLockedOrAsleep: Bool = false
-    private var lastEventReceivedAt: TimeInterval = 0
+    private var lastTapEventReceivedAt: TimeInterval = 0
+    private var lastTapFlagsReceivedAt: TimeInterval = 0
+    private var lastZombieRebuildAt: TimeInterval = 0
+    private var wasSecureInputActive: Bool = false
 
     // Per-binding double-tap state machine
     private enum TapState {
@@ -84,6 +87,7 @@ final class TriggerEngine {
     func start() -> Bool {
         installSystemLifecycleObserversIfNeeded()
         beginAppNapGuardIfNeeded()
+        startPassiveFlagsFallbackMonitorIfNeeded()
         startHealthWatchdogIfNeeded()
 
         if let tap = eventTap {
@@ -131,6 +135,7 @@ final class TriggerEngine {
             },
             userInfo: refcon
         ) else {
+            DiagnosticsLog.shared.log("CGEvent.tapCreate failed (trusted=\(AppActivator.isAccessibilityTrusted(prompt: false)), screenLocked=\(Self.isConsoleScreenLocked()))")
             Task { @MainActor in
                 SettingsStore.shared.isEventTapRunning = false
             }
@@ -143,7 +148,8 @@ final class TriggerEngine {
 
         self.eventTap = tap
         self.runLoopSource = source
-        self.lastEventReceivedAt = ProcessInfo.processInfo.systemUptime
+        self.lastTapEventReceivedAt = ProcessInfo.processInfo.systemUptime
+        DiagnosticsLog.shared.log("CGEventTap started successfully")
 
         Task { @MainActor in
             SettingsStore.shared.isEventTapRunning = true
@@ -154,6 +160,7 @@ final class TriggerEngine {
     func stop() {
         cancelRecoveryWorkItems()
         stopHealthWatchdog()
+        stopPassiveFlagsFallbackMonitor()
         endAppNapGuard()
         clearTransientInputState(hideOverlay: false)
         teardownEventTapOnly()
@@ -163,12 +170,70 @@ final class TriggerEngine {
         }
     }
 
-    /// Tears down and recreates the CGEventTap cleanly (essential after lock/unlock, sleep/wake, or WindowServer tap invalidation).
+    /// Tears down and recreates the CGEventTap cleanly (essential after lock/unlock, sleep/wake, or zombie tap detection).
     @discardableResult
-    func restartEventTap() -> Bool {
+    func restartEventTap(reason: String = "manual") -> Bool {
+        DiagnosticsLog.shared.log("Restarting CGEventTap (reason=\(reason))")
         clearTransientInputState(hideOverlay: true)
         teardownEventTapOnly()
         return start()
+    }
+
+    /// Queries macOS WindowServer synchronously for the real screen lock state (never gets stuck like async notifications!).
+    private static func isConsoleScreenLocked() -> Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+            return false
+        }
+        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool, locked {
+            return true
+        }
+        if let onConsole = dict["kCGSSessionOnConsoleKey"] as? Bool, !onConsole {
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Dual-Channel Passive Modifier Monitor (Instant Zombie-Tap Detection & Zero-Miss Fallback)
+
+    private func startPassiveFlagsFallbackMonitorIfNeeded() {
+        guard passiveFlagsMonitor == nil else { return }
+        passiveFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] nsEvent in
+            self?.handlePassiveFlagsFallback(nsEvent)
+        }
+    }
+
+    private func stopPassiveFlagsFallbackMonitor() {
+        if let monitor = passiveFlagsMonitor {
+            NSEvent.removeMonitor(monitor)
+            passiveFlagsMonitor = nil
+        }
+    }
+
+    private func handlePassiveFlagsFallback(_ nsEvent: NSEvent) {
+        let now = ProcessInfo.processInfo.systemUptime
+        // If primary CGEventTap already handled a flagsChanged event moments ago, do nothing (zero duplicate work!)
+        if now - lastTapFlagsReceivedAt < 0.10 {
+            return
+        }
+
+        // Primary CGEventTap MISSED this live modifier event while AppKit received it -> ZOMBIE TAP!
+        // 1. Feed this modifier event directly into the state machine so even THIS VERY FIRST double-tap succeeds!
+        if let cgEvent = nsEvent.cgEvent {
+            handleFlagsChanged(cgEvent)
+        }
+
+        // 2. Immediately rebuild CGEventTap in the background (debounced to at most once every 2s)
+        if now - lastZombieRebuildAt > 2.0,
+           !Self.isConsoleScreenLocked(),
+           AppActivator.isAccessibilityTrusted(prompt: false) {
+            lastZombieRebuildAt = now
+            DiagnosticsLog.shared.log("Zombie CGEventTap detected via passive AppKit monitor; rebuilding tap immediately")
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.teardownEventTapOnly()
+                _ = self.start()
+            }
+        }
     }
 
     private func teardownEventTapOnly() {
@@ -203,8 +268,6 @@ final class TriggerEngine {
 
     private func beginAppNapGuardIfNeeded() {
         guard appNapActivity == nil else { return }
-        // Prevents macOS App Nap from throttling the main RunLoop & causing CGEventTap timeouts,
-        // while still allowing normal idle system sleep so battery life is unaffected.
         appNapActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiatedAllowingIdleSystemSleep],
             reason: "Maintain responsive global keyboard event tap"
@@ -220,7 +283,7 @@ final class TriggerEngine {
 
     private func startHealthWatchdogIfNeeded() {
         guard healthTimer == nil else { return }
-        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
             self?.verifyEventTapHealth()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -234,13 +297,18 @@ final class TriggerEngine {
 
     private func verifyEventTapHealth() {
         let secureInput = IsSecureEventInputEnabled()
+        let secureJustEnded = (wasSecureInputActive && !secureInput)
+        wasSecureInputActive = secureInput
+
         Task { @MainActor in
             if SettingsStore.shared.isSecureInputActive != secureInput {
                 SettingsStore.shared.isSecureInputActive = secureInput
             }
         }
 
-        guard !isScreenLockedOrAsleep else { return }
+        // Check live macOS session lock state directly (cannot get stuck out-of-order!)
+        guard !Self.isConsoleScreenLocked() else { return }
+
         guard AppActivator.isAccessibilityTrusted(prompt: false) else {
             if eventTap != nil {
                 teardownEventTapOnly()
@@ -251,24 +319,46 @@ final class TriggerEngine {
             return
         }
 
-        // Self-heal dead or silently-disabled Mach ports
+        // When Secure Input ends (e.g. exiting password field / lock screen), clear any missed modifier states
+        if secureJustEnded {
+            DiagnosticsLog.shared.log("Secure Event Input ended; clearing modifier state & verifying tap")
+            clearTransientInputState(hideOverlay: false)
+        }
+
+        // 1. Check Mach port validity & tap enabled status
         if let tap = eventTap {
             if !CFMachPortIsValid(tap) {
-                NSLog("KeyDeck: CGEventTap Mach port became invalid; rebuilding.")
-                _ = restartEventTap()
+                _ = restartEventTap(reason: "machPortInvalid")
+                return
             } else if !CGEvent.tapIsEnabled(tap: tap) {
-                NSLog("KeyDeck: CGEventTap was disabled; re-enabling.")
                 CGEvent.tapEnable(tap: tap, enable: true)
                 if !CGEvent.tapIsEnabled(tap: tap) {
-                    NSLog("KeyDeck: CGEventTap re-enable failed; rebuilding.")
-                    _ = restartEventTap()
+                    _ = restartEventTap(reason: "tapReenableFailed")
+                    return
+                } else {
+                    DiagnosticsLog.shared.log("Re-enabled disabled CGEventTap in watchdog")
+                }
+            }
+
+            // 2. Cross-check against macOS HID event source to catch silent "Zombie Taps"!
+            if !secureInput {
+                let now = ProcessInfo.processInfo.systemUptime
+                let sysFlagsAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .flagsChanged)
+                let sysKeyAge = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+                let sysMinKeyAge = min(sysFlagsAge, sysKeyAge)
+                let tapSilentAge = now - lastTapEventReceivedAt
+
+                if sysMinKeyAge < 2.5 && tapSilentAge > 4.5 && (now - lastZombieRebuildAt > 4.0) {
+                    lastZombieRebuildAt = now
+                    _ = restartEventTap(reason: String(format: "zombieTap(sysKeyAge=%.2fs,tapSilent=%.2fs)", sysMinKeyAge, tapSilentAge))
+                    return
                 }
             }
         } else {
             _ = start()
         }
 
-        // Self-heal any orphaned non-hold session if overlay is no longer visible
+        // 3. Self-heal any orphaned non-hold session if overlay is no longer visible
         MainActor.assumeIsolated {
             if let session = activeSession,
                !session.isHoldMode,
@@ -326,24 +416,24 @@ final class TriggerEngine {
     }
 
     private func handleSystemSuspended(reason: String) {
-        isScreenLockedOrAsleep = true
+        DiagnosticsLog.shared.log("System suspended: \(reason)")
         cancelRecoveryWorkItems()
         clearTransientInputState(hideOverlay: true)
     }
 
     private func handleSystemResumed(reason: String) {
-        isScreenLockedOrAsleep = false
+        DiagnosticsLog.shared.log("System resumed: \(reason)")
         cancelRecoveryWorkItems()
         clearTransientInputState(hideOverlay: true)
 
-        // Rebuild CGEventTap at staggered intervals because macOS WindowServer & Secure Input
-        // can take 0.3–1.5s after Touch ID / password unlock to stabilize the session event stream.
-        for delay in [0.35, 1.5] {
+        // Rebuild CGEventTap at staggered intervals (0.4s, 1.8s, 4.0s) so both WindowServer Secure Input
+        // teardown AND virtual HID drivers (e.g. Karabiner-Elements) have settled cleanly.
+        for delay in [0.4, 1.8, 4.0] {
             let work = DispatchWorkItem { [weak self] in
-                guard let self = self, !self.isScreenLockedOrAsleep else { return }
+                guard let self = self, !Self.isConsoleScreenLocked() else { return }
                 guard AppActivator.isAccessibilityTrusted(prompt: false) else { return }
-                if delay < 0.5 {
-                    _ = self.restartEventTap()
+                if delay < 1.0 {
+                    _ = self.restartEventTap(reason: "resume_\(reason)")
                 } else {
                     self.verifyEventTapHealth()
                 }
@@ -387,21 +477,24 @@ final class TriggerEngine {
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            DiagnosticsLog.shared.log("CGEventTap disabled by system: \(type == .tapDisabledByTimeout ? "timeout" : "userInput")")
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 if !CGEvent.tapIsEnabled(tap: tap) {
                     DispatchQueue.main.async { [weak self] in
-                        _ = self?.restartEventTap()
+                        _ = self?.restartEventTap(reason: "tapDisabledCallback")
                     }
                 }
             }
             return Unmanaged.passUnretained(event)
         }
 
-        lastEventReceivedAt = ProcessInfo.processInfo.systemUptime
+        let now = ProcessInfo.processInfo.systemUptime
+        lastTapEventReceivedAt = now
 
         switch type {
         case .flagsChanged:
+            lastTapFlagsReceivedAt = now
             handleFlagsChanged(event)
             return Unmanaged.passUnretained(event)
 
@@ -790,13 +883,14 @@ final class TriggerEngine {
         clearPendingDigits(notifyDelegate: true)
         let store = SettingsStore.shared
 
-        // Clicking same double-tap trigger while bar is visible dismisses it smoothly
-        if let current = activeSession, !current.isHoldMode {
-            if current.binding.id == binding.id {
-                endActiveSession(switchHovered: false)
-                delegate?.triggerEngineDidEmitTestStatus("已识别 \(binding.fullDisplayString) → 收起切换条", isSuccess: true)
-                return
-            }
+        // Clicking same double-tap trigger while bar/ring is ACTUALLY visible dismisses it smoothly
+        if let current = activeSession,
+           !current.isHoldMode,
+           current.binding.id == binding.id,
+           delegate?.triggerEngineIsOverlayVisible() == true {
+            endActiveSession(switchHovered: false)
+            delegate?.triggerEngineDidEmitTestStatus("已识别 \(binding.fullDisplayString) → 收起\(binding.presentation.displayName)", isSuccess: true)
+            return
         }
 
         let profile = store.profile(for: binding.targetProfileID)
